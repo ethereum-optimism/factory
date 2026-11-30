@@ -97,9 +97,10 @@ The planner is `actions/plan-images`. The step actions are
 `actions/promote-image`. Trusted runs build into a local staging registry,
 smoke test the staged digest, and only then copy that exact digest to the
 registry, verifying it after the copy. Published digests get a build
-provenance attestation and an SPDX SBOM attestation, and the workflow output
-`published` lists every published image and digest for follow-up jobs such as
-scanning. Packages are built with
+provenance attestation. Apko and ko images and docker manifest lists also get
+a downloadable SPDX SBOM workflow artifact linked to the image digest. The
+workflow output `published` lists every published image and digest and the
+artifact name for follow-up jobs such as scanning. Packages are built with
 op-melange from `actions/install-op-melange`, so package SBOMs list the Go
 modules compiled into Go binaries as `pkg:golang` purls. apko runs in the
 pinned Wolfi SDK image with the op-apko binary from `actions/install-op-apko`

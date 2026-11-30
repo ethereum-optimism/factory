@@ -72,5 +72,8 @@ jobs:
       - name: Test the published workflow output
         run: actions/plan-images/published-output.test.sh
 
+      - name: Test SBOM artifact metadata
+        run: actions/publish-image/write-sbom-metadata.test.sh
+
       - name: Lint self-tests
         run: scripts/lint-untrusted-permissions.test.sh
