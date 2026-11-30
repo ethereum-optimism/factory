@@ -134,6 +134,17 @@ elif name == "fetch_environment":
 elif name == "chainctl_outside_fetch":
     mutate("      - name: Set up Go for ko\n        if: matrix.mode == 'ko'\n        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6\n        with:\n          go-version-file: ${{ matrix.go_version_file || format('{0}/go.mod', matrix.context) }}\n          cache: false\n\n      - name: Install ko\n        if: matrix.mode == 'ko'\n        uses: ./.factory/actions/install-ko\n\n      - name: Build image\n",
            "      - name: Install chainctl\n        uses: ./.factory/actions/install-chainctl\n\n      - name: Build image\n")
+elif name == "publish_without_artifact_metadata":
+    start = text.index("  publish:\n")
+    line = "      artifact-metadata: write\n"
+    index = text.index(line, start)
+    text = text[:index] + text[index + len(line):]
+elif name == "smoke_with_artifact_metadata":
+    start = text.index("  smoke:\n")
+    permissions = text.index("    permissions:\n", start)
+    token = "      id-token: write\n"
+    index = text.index(token, permissions) + len(token)
+    text = text[:index] + "      artifact-metadata: write\n" + text[index:]
 else:
     raise SystemExit(f"unknown case {name}")
 open(wf, "w", encoding="utf-8").write(text)
@@ -172,5 +183,7 @@ expect_fail fetch_action_runs_workspace_script "reached from fetch-apks may exec
 expect_fail fetch_extra_permission "fetch-apks permissions must be exactly"
 expect_fail fetch_environment "fetch-apks must not declare an environment"
 expect_fail chainctl_outside_fetch "only the fetch-apks job may reach actions/install-chainctl"
+expect_fail publish_without_artifact_metadata "privileged permissions must be"
+expect_fail smoke_with_artifact_metadata "privileged permissions must be"
 
 echo "lint self-tests passed"
