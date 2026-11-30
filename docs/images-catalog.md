@@ -631,10 +631,13 @@ Trusted runs:
   attach), and fail unless the published manifest and every tag resolve to the
   tested digest (`actions/promote-image`). Docker architectures are copied by
   digest only, and the manifest job tags the manifest list;
-- merge docker manifest lists and attest apko and ko images and manifest lists:
-  a build provenance attestation and an SPDX SBOM attestation (generated with
-  syft from the published digest, `actions/attest` with `sbom-path`), both
-  pushed to the registry next to the image;
+- merge docker manifest lists and attest apko and ko images and manifest lists
+  with build provenance. Generate the complete SPDX SBOM with syft from each
+  published digest and upload it with metadata as the
+  `sbom-<id>-attempt-<run_attempt>` workflow
+  artifact. The metadata records the image name and digest, workflow run,
+  package, file, and relationship counts, and SBOM SHA-256. Artifacts are
+  retained for 30 days;
 - smoke test every architecture of the pushed digest (amd64 on the standard
   runner, arm64 on the arm runner), pulling by digest.
 
@@ -679,6 +682,11 @@ per apko or ko variant and per docker manifest list that the run published.
 | `name` | `<registry>/<repository>`. |
 | `ref` | `name:<commit tag>`. |
 | `digest` | Published digest, `sha256:...`. |
+| `sbom_artifact` | Workflow artifact name, `sbom-<id>-attempt-<run_attempt>`, containing the complete SPDX JSON file and `metadata.json`. |
+
+Download the named artifact from the same workflow run. Its `metadata.json`
+binds the SBOM filename and SHA-256 to the published image name and digest,
+and records the package, file, and relationship counts.
 
 The output is an empty string on untrusted runs, where the job that sets it
 does not run, and `[]` on a trusted run that published nothing. A caller

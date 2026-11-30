@@ -5,7 +5,8 @@ name: Build images (Reusable)
 # amd64 images locally and smoke test them. Trusted runs (default branch
 # pushes, schedules, dispatches on the default branch, tags) build into a local
 # staging registry, smoke test the staged digest, copy that digest to the
-# registry, attest it, and smoke test every architecture of the pushed digest.
+# registry, attest its provenance, and smoke test every architecture of the
+# pushed digest.
 #
 # Every job checks out this repository at job.workflow_sha and runs the
 # composite actions from that checkout. The result job is the single status to
@@ -29,7 +30,7 @@ on:
         default: ''
     outputs:
       published:
-        description: 'JSON array of the images this run published, one entry per apko or ko variant and docker manifest list: {id, image, name, ref, digest}. name is <registry>/<repository>, ref is name:<commit tag>, digest is the published sha256 digest. Empty on untrusted runs, [] when a trusted run published nothing.'
+        description: 'JSON array of the images this run published, one entry per apko or ko variant and docker manifest list: {id, image, name, ref, digest, sbom_artifact}. name is <registry>/<repository>, ref is name:<commit tag>, digest is the published sha256 digest, and sbom_artifact is the workflow artifact name containing the complete SPDX SBOM and metadata. Empty on untrusted runs, [] when a trusted run published nothing.'
         value: ${{ jobs.published.outputs.images }}
 
 jobs:
@@ -574,15 +575,29 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Attest image SBOM
+      - name: Write image SBOM metadata
         if: matrix.kind == 'apko' || matrix.kind == 'ko'
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        env:
+          IMAGE_NAME: ${{ matrix.registry }}/${{ matrix.repository }}
+          IMAGE_DIGEST: ${{ steps.promote.outputs.digest }}
+          SBOM_PATH: ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
+          METADATA_PATH: ${{ runner.temp }}/metadata.json
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: bash .factory/actions/publish-image/write-sbom-metadata.sh
+
+      - name: Upload image SBOM
+        if: matrix.kind == 'apko' || matrix.kind == 'ko'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          subject-name: ${{ matrix.registry }}/${{ matrix.repository }}
-          subject-digest: ${{ steps.promote.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
-          push-to-registry: true
-          show-summary: false
+          name: sbom-${{ matrix.id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
+            ${{ runner.temp }}/metadata.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload pushed digest
         if: matrix.kind == 'docker-arch'
@@ -709,14 +724,27 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Attest manifest SBOM
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+      - name: Write manifest SBOM metadata
+        env:
+          IMAGE_NAME: ${{ matrix.registry }}/${{ matrix.repository }}
+          IMAGE_DIGEST: ${{ steps.manifest.outputs.digest }}
+          SBOM_PATH: ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
+          METADATA_PATH: ${{ runner.temp }}/metadata.json
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: bash .factory/actions/publish-image/write-sbom-metadata.sh
+
+      - name: Upload manifest SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          subject-name: ${{ matrix.registry }}/${{ matrix.repository }}
-          subject-digest: ${{ steps.manifest.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
-          push-to-registry: true
-          show-summary: false
+          name: sbom-${{ matrix.id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sbom-${{ matrix.id }}.spdx.json
+            ${{ runner.temp }}/metadata.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload final digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -850,6 +878,7 @@ jobs:
           PUBLISH_MATRIX: ${{ needs.plan.outputs.publish_matrix }}
           MANIFEST_MATRIX: ${{ needs.plan.outputs.manifest_matrix }}
           FINAL_DIR: ${{ runner.temp }}/final
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           digests='{}'
@@ -869,10 +898,11 @@ jobs:
             --argjson publish "$PUBLISH_MATRIX" \
             --argjson manifest "$MANIFEST_MATRIX" \
             --argjson digests "$digests" \
+            --arg run_attempt "$RUN_ATTEMPT" \
             '[($publish[] | select(.kind == "apko" or .kind == "ko")), $manifest[]]
              | map(select($digests[.id] != null)
                    | (.registry + "/" + .repository) as $name
-                   | {id, image, name: $name, ref: ($name + ":" + .sha_tag), digest: $digests[.id]})
+                   | {id, image, name: $name, ref: ($name + ":" + .sha_tag), digest: $digests[.id], sbom_artifact: ("sbom-" + .id + "-attempt-" + $run_attempt)})
              | sort_by(.id)')"
           echo "images=$images" >> "$GITHUB_OUTPUT"
           jq -r '.[] | "\(.ref)@\(.digest)"' <<< "$images"
