@@ -324,10 +324,24 @@ def check_job_workflow(root, path, errors):
         if privileged:
             if permissions is None or not isinstance(permissions, dict):
                 errors.append(f"{where}: privileged job needs explicit permissions")
-            elif permissions.get("contents") != "read" or not set(permissions) <= {
-                "contents", "id-token", "attestations"
-            }:
-                errors.append(f"{where}: privileged permissions must be contents: read plus id-token/attestations, found {permissions}")
+            else:
+                allow_artifact_metadata = job_id in {"publish", "publish-manifest"}
+                allowed_permissions = {"contents", "id-token", "attestations"}
+                if allow_artifact_metadata:
+                    allowed_permissions.add("artifact-metadata")
+                invalid_metadata_permission = (
+                    allow_artifact_metadata
+                    and permissions.get("artifact-metadata") != "write"
+                )
+                if (
+                    permissions.get("contents") != "read"
+                    or not set(permissions) <= allowed_permissions
+                    or invalid_metadata_permission
+                ):
+                    expected = "contents: read plus id-token/attestations"
+                    if allow_artifact_metadata:
+                        expected += " plus artifact-metadata: write"
+                    errors.append(f"{where}: privileged permissions must be {expected}, found {permissions}")
         else:
             if environment is not None:
                 errors.append(f"{where}: unprivileged job must not declare an environment")
