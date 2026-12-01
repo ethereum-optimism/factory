@@ -1781,6 +1781,27 @@ assert_json "$(matrix smoke_matrix)" '[.[] | select(.image | startswith("geth"))
 assert_json "$versioned_pub" "[.[] | select(.image | startswith(\"geth\")) | (.sha_tag | test(\"$DATED_TAG\"))] | all" 'true'
 assert_json "$versioned_pub" "[.[] | select(.image | startswith(\"geth\")) | (.sha_tag | capture(\"^(?<v>.+)-[0-9]{8}-[0-9a-f]{12}\$\").v)] | unique | join(\",\")" 'v1.16,v1.17'
 
+BRANCH_DATED_TAG='^(main|master)-[0-9a-f]{8}-[0-9]{8}-[0-9a-f]{12}$'
+dated_index=0
+for dated_version in v8.3.0-rc.0 v8-dev main-33f276a6 master-c670ad11 v1; do
+  dated_index=$((dated_index + 1))
+  jq --arg v "$dated_version" '.images["geth-v1-17"].version = $v' "$versioned" > "$TEST_DIR/dated_$dated_index.json"
+  run_plan "dated_$dated_index" "$TEST_DIR/dated_$dated_index.json" TRUSTED=true BUILD_DATE=20261127
+  dated_tags=$(jq -r '[.[] | select(.image == "geth-v1-17") | .sha_tag] | unique | .[]' <<< "$(matrix publish_matrix)")
+  [[ -n "$dated_tags" ]] || fail "version $dated_version: no dated tag rendered"
+  while IFS= read -r dated_tag; do
+    [[ "$dated_tag" =~ $DATED_TAG ]] || fail "version $dated_version: tag '$dated_tag' does not match $DATED_TAG"
+    assert_eq "${BASH_REMATCH[1]}" "$dated_version" "version parsed from '$dated_tag'"
+    assert_eq "$dated_tag" "$dated_version-20261127-0123456789ab" "dated tag for version $dated_version"
+    case "$dated_version" in
+      main-*|master-*)
+        [[ "$dated_tag" =~ $BRANCH_DATED_TAG ]] || fail "version $dated_version: tag '$dated_tag' does not match $BRANCH_DATED_TAG"
+        assert_eq "${BASH_REMATCH[1]}" "${dated_version%%-*}" "branch parsed from '$dated_tag'"
+        ;;
+    esac
+  done <<< "$dated_tags"
+done
+
 run_plan versioned_today "$versioned" TRUSTED=true
 today=$(date -u +%Y%m%d)
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "geth-v1-17") | .sha_tag] | join(",")' "v1.17-$today-0123456789ab"
