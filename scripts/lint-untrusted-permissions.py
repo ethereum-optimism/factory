@@ -18,6 +18,11 @@ Only the fetch-apks job may reach the fetch-apks and install-chainctl actions.
 Every job that reaches the smoke-test action must check out the caller
 repository.
 
+Every job with a promote-image step must run a smoke-test step before it. The
+smoke-test step keeps its exact if condition, neither step sets
+continue-on-error, and the promote-image step's if condition contains no
+status function that would let it run after a failed step.
+
 Across the checked workflows, every uses: must be pinned to a 40-character
 commit SHA unless it is a local ./ path, and no ":latest" image reference may
 appear in the checked workflows or the actions they reach.
@@ -59,6 +64,8 @@ RELATIVE_EXEC = re.compile(r"(?:^|[\s;&|(`])\./(?!\.factory/)")
 SHA_PIN = re.compile(r"^[0-9a-f]{40}$")
 PRIVILEGED_IF = "needs.plan.outputs.trusted == 'true'"
 LOCAL_ACTION = re.compile(r"^\./(?:\.factory/)?actions/([A-Za-z0-9_-]+)$")
+SMOKE_STEP_IF = "matrix.has_smoke && matrix.smoke_arch != ''"
+PROMOTE_IF_FORBIDDEN = ("always()", "failure()", "cancelled()")
 
 DEFAULT_WORKFLOWS = [
     ".github/workflows/build-images.yaml",
@@ -293,6 +300,37 @@ def check_smoke_caller(where, job, names, errors):
     errors.append(f"{where}: runs smoke-test without a caller checkout")
 
 
+def local_action_name(step):
+    if not isinstance(step, dict):
+        return None
+    match = LOCAL_ACTION.match(str(step.get("uses", "")))
+    return match.group(1) if match else None
+
+
+def check_smoke_gates_promote(where, job, errors):
+    """A promote-image step must follow a smoke-test step that can stop the job."""
+    steps = job.get("steps") or []
+    smoke_indexes = [index for index, step in enumerate(steps) if local_action_name(step) == "smoke-test"]
+    for index, step in enumerate(steps):
+        if local_action_name(step) != "promote-image":
+            continue
+        if not any(smoke < index for smoke in smoke_indexes):
+            errors.append(f"{where}: promote-image step is not preceded by a smoke-test step")
+        if "continue-on-error" in step:
+            errors.append(f"{where}: promote-image step must not set continue-on-error")
+        condition = re.sub(r"\s+", "", str(step.get("if", "")))
+        for token in PROMOTE_IF_FORBIDDEN:
+            if token in condition:
+                errors.append(f"{where}: promote-image step if must not contain {token}")
+        for smoke in smoke_indexes:
+            if "continue-on-error" in steps[smoke]:
+                errors.append(f"{where}: smoke-test step must not set continue-on-error")
+            if steps[smoke].get("if") != SMOKE_STEP_IF:
+                errors.append(
+                    f"{where}: smoke-test step if must be exactly \"{SMOKE_STEP_IF}\", found {steps[smoke].get('if')!r}"
+                )
+
+
 def check_job_workflow(root, path, errors):
     document = load_yaml(path)
     rel = os.path.relpath(path, root)
@@ -311,6 +349,7 @@ def check_job_workflow(root, path, errors):
         check_checkout_order(where, job, errors)
         names = reached_actions(root, job, errors)
         check_smoke_caller(where, job, names, errors)
+        check_smoke_gates_promote(where, job, errors)
         if job_id == FETCH_JOB:
             check_fetch_job(root, rel, where, job, names, errors)
             walk_uses(job, where, errors)

@@ -145,6 +145,25 @@ elif name == "smoke_with_artifact_metadata":
     token = "      id-token: write\n"
     index = text.index(token, permissions) + len(token)
     text = text[:index] + "      artifact-metadata: write\n" + text[index:]
+elif name == "smoke_after_promote":
+    head = text.index("      - name: Smoke test staged digest\n")
+    end = text.index("\n      - name:", head + 1) + 1
+    smoke_block = text[head:end]
+    text = text[:head] + text[end:]
+    refresh = text.index("      - name: Refresh registry auth for attestation push\n")
+    text = text[:refresh] + smoke_block + text[refresh:]
+elif name == "smoke_continue_on_error":
+    mutate("      - name: Smoke test staged digest\n",
+           "      - name: Smoke test staged digest\n        continue-on-error: true\n")
+elif name == "smoke_if_changed":
+    mutate("      - name: Smoke test staged digest\n        if: matrix.has_smoke && matrix.smoke_arch != ''\n",
+           "      - name: Smoke test staged digest\n        if: matrix.has_smoke && matrix.smoke_arch != '' && matrix.kind == 'apko'\n")
+elif name == "promote_if_always":
+    mutate("      - name: Copy the tested digest to the registry\n",
+           "      - name: Copy the tested digest to the registry\n        if: always()\n")
+elif name == "promote_continue_on_error":
+    mutate("      - name: Copy the tested digest to the registry\n",
+           "      - name: Copy the tested digest to the registry\n        continue-on-error: true\n")
 else:
     raise SystemExit(f"unknown case {name}")
 open(wf, "w", encoding="utf-8").write(text)
@@ -185,5 +204,10 @@ expect_fail fetch_environment "fetch-apks must not declare an environment"
 expect_fail chainctl_outside_fetch "only the fetch-apks job may reach actions/install-chainctl"
 expect_fail publish_without_artifact_metadata "privileged permissions must be"
 expect_fail smoke_with_artifact_metadata "privileged permissions must be"
+expect_fail smoke_after_promote "promote-image step is not preceded by a smoke-test step"
+expect_fail smoke_continue_on_error "smoke-test step must not set continue-on-error"
+expect_fail smoke_if_changed "smoke-test step if must be exactly"
+expect_fail promote_if_always "promote-image step if must not contain always()"
+expect_fail promote_continue_on_error "promote-image step must not set continue-on-error"
 
 echo "lint self-tests passed"
