@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ''
+      force_untrusted:
+        description: 'Run as untrusted on every event, including default branch pushes, schedules, dispatches, and tags: build amd64 images locally, smoke test them, and publish nothing. It can only lower trust, never raise it.'
+        required: false
+        type: boolean
+        default: false
     outputs:
       published:
         description: 'JSON array of the images this run published, one entry per apko or ko variant and docker manifest list: {id, image, name, ref, digest, sbom_artifact}. name is <registry>/<repository>, ref is name:<commit tag>, digest is the published sha256 digest, and sbom_artifact is the workflow artifact name containing the complete SPDX SBOM and metadata. Empty on untrusted runs, [] when a trusted run published nothing.'
@@ -105,7 +110,7 @@ jobs:
         uses: ./.factory/actions/plan-images
         with:
           config: ${{ inputs.config }}
-          trusted: ${{ steps.trust.outputs.trusted }}
+          trusted: ${{ inputs.force_untrusted && 'false' || steps.trust.outputs.trusted }}
           target: ${{ inputs.target }}
 
   fetch-apks:
