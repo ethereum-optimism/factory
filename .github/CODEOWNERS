@@ -1,8 +1,10 @@
 * @ethereum-optimism/core-team @ethereum-optimism/cloud-security
 
 # GitHub Actions inputs
+/.github/ @ethereum-optimism/cloud-security
 /.github/workflows/ @ethereum-optimism/cloud-security
 /.github/actions/   @ethereum-optimism/cloud-security
 /.github/scripts/   @ethereum-optimism/cloud-security
 /.github/CODEOWNERS @ethereum-optimism/cloud-security
 /actions/policy-bot-policy/ @ethereum-optimism/cloud-security
+/.policy.yml @ethereum-optimism/cloud-security
