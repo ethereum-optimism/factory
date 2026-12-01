@@ -37,6 +37,12 @@ if "$SCRIPT" "$WORK/lock.json" "$WORK/digests" arm64 > "$WORK/missing.log" 2>&1;
 fi
 grep -q 'built in no package leg of this run: armonly' "$WORK/missing.log" || fail "missing digest message: $(cat "$WORK/missing.log")"
 
+printf 'tool=%s\narmonly=sha256:%s\n' "$B" "xyz" > "$WORK/digests/tool-aarch64.txt"
+if "$SCRIPT" "$WORK/lock.json" "$WORK/digests" arm64 > "$WORK/mismatch.log" 2>&1; then
+  fail "a local package with a wrong digest was accepted"
+fi
+grep -q 'built in no package leg of this run: armonly' "$WORK/mismatch.log" || fail "wrong digest message: $(cat "$WORK/mismatch.log")"
+
 if "$SCRIPT" "$WORK/lock.json" "" amd64 > "$WORK/nodir.log" 2>&1; then
   fail "a lock with local packages was accepted without digests"
 fi
