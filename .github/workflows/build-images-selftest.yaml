@@ -36,6 +36,7 @@ jobs:
     uses: ./.github/workflows/build-images.yaml
     with:
       config: test/fixtures/images.json
+      force_untrusted: true
 
   stage-and-promote:
     name: stage, smoke, and promote (${{ matrix.kind }})
