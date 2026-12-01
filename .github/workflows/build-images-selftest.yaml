@@ -2,6 +2,8 @@ name: build-images self-test
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -30,6 +32,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+      artifact-metadata: write
     uses: ./.github/workflows/build-images.yaml
     with:
       config: test/fixtures/images.json

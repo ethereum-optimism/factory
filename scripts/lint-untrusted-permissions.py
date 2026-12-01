@@ -361,7 +361,7 @@ def check_job_workflow(root, path, errors):
 
 
 SELFTEST_WORKFLOW = "build-images-selftest.yaml"
-SELFTEST_GRANT = {"contents": "read", "id-token": "write", "attestations": "write"}
+SELFTEST_GRANT = {"contents": "read", "id-token": "write", "attestations": "write", "artifact-metadata": "write"}
 
 
 def check_selftest_caller(rel, document, errors):
