@@ -187,6 +187,70 @@ if run_tag digit_suffix "[$(entry app-apko app 1.0.0 0)]" "[$(published app-apko
   fail "a suffix starting with a digit was accepted"
 fi
 
+smoke_leg() {
+  jq -c -n --arg id "$1" --arg artifact "final-$2" '{id: $id, final_artifact: $artifact}'
+}
+
+passed() {
+  local dir="$WORK/passed-$1"
+  shift
+  mkdir -p "$dir"
+  while [ "$#" -gt 0 ]; do
+    printf '%s\n' "$2" > "$dir/$1.txt"
+    shift 2
+  done
+  printf '%s' "$dir"
+}
+
+sibling_matrix="[$(entry ok-apko ok 1.0),$(entry unpublished-apko unpublished 1.0),$(entry untested-apko untested 1.0),$(entry plain-apko plain 1.0)]"
+sibling_images="[$(published ok-apko "$D1"),$(published untested-apko "$D2"),$(published plain-apko "$D3")]"
+sibling_smoke="[$(smoke_leg ok-apko-amd64 ok-apko),$(smoke_leg ok-apko-arm64 ok-apko),$(smoke_leg untested-apko-amd64 untested-apko),$(smoke_leg untested-apko-arm64 untested-apko),$(smoke_leg unpublished-apko-amd64 unpublished-apko)]"
+sibling_passed="$(passed sibling ok-apko-amd64 "$D1" ok-apko-arm64 "$D1" untested-apko-amd64 "$D2")"
+if run_tag sibling "$sibling_matrix" "$sibling_images" SMOKE_MATRIX="$sibling_smoke" SMOKE_PASSED_DIR="$sibling_passed"; then
+  fail "a run with untagged images succeeded"
+fi
+[ "$(tag_digest ok 1.0-r0)" = "$D1" ] || fail "an image that passed was not tagged next to a failed sibling: $(cat "$WORK/sibling.log")"
+[ "$(tag_digest plain 1.0-r0)" = "$D3" ] || fail "an image without smoke tests was not tagged next to a failed sibling"
+[ -z "$(tag_digest unpublished 1.0-r0)" ] || fail "an image without a published digest was tagged"
+[ -z "$(tag_digest untested 1.0-r0)" ] || fail "an image with a failed smoke leg was tagged"
+expect_log sibling "revision-tag: image=ok-apko version=1.0 previous=none@none action=tagged tag=1.0-r0"
+expect_log sibling "revision-tag: image=unpublished-apko action=skipped reason=no published digest for this run"
+expect_log sibling "revision-tag: image=untested-apko action=skipped reason=smoke test untested-apko-arm64 did not pass"
+expect_log sibling "2 of 4 images were not tagged"
+[ "$(grep -c '^revision-tag: image=' "$WORK/sibling.log")" = "4" ] || fail "expected one log line per image with a failed sibling"
+
+run_tag sibling_healed "$sibling_matrix" "[$(published ok-apko "$D1"),$(published untested-apko "$D2"),$(published plain-apko "$D3"),$(published unpublished-apko "$D2")]" \
+  SMOKE_MATRIX="$sibling_smoke" \
+  SMOKE_PASSED_DIR="$(passed healed ok-apko-amd64 "$D1" ok-apko-arm64 "$D1" untested-apko-amd64 "$D2" untested-apko-arm64 "$D2" unpublished-apko-amd64 "$D2")" \
+  || fail "the next complete run failed: $(cat "$WORK/sibling_healed.log")"
+[ "$(tag_digest untested 1.0-r0)" = "$D2" ] || fail "the next complete run did not tag the image skipped before"
+[ "$(tag_digest unpublished 1.0-r0)" = "$D2" ] || fail "the next complete run did not tag the image unpublished before"
+expect_log sibling_healed "image=ok-apko version=1.0 previous=1.0-r0@${D1} action=unchanged tag=1.0-r0"
+
+if run_tag smoke_other_digest "[$(entry stale-apko stale 1.0)]" "[$(published stale-apko "$D2")]" \
+    SMOKE_MATRIX="[$(smoke_leg stale-apko-amd64 stale-apko)]" SMOKE_PASSED_DIR="$(passed stale stale-apko-amd64 "$D1")"; then
+  fail "a smoke result for another digest was accepted"
+fi
+expect_log smoke_other_digest "not for the published digest"
+[ -z "$(tag_digest stale 1.0-r0)" ] || fail "an image smoke tested at another digest was tagged"
+
+if run_tag smoke_no_dir "[$(entry nodir-apko nodir 1.0)]" "[$(published nodir-apko "$D1")]" \
+    SMOKE_MATRIX="[$(smoke_leg nodir-apko-amd64 nodir-apko)]"; then
+  fail "a planned smoke leg without any result was accepted"
+fi
+[ -z "$(tag_digest nodir 1.0-r0)" ] || fail "an image without smoke results was tagged"
+
+seed writer 5.0-r0 "$D1"
+before="$(tag_count)"
+if run_tag writers "[$(entry writer-apko writer 5.0),$(entry bystander-apko bystander 5.0)]" \
+    "[$(published writer-apko "$D2"),$(published bystander-apko "$D2")]" APPEAR_ON_SECOND_LS="5.0-r1=$D3"; then
+  fail "a run that lost a tag to another writer succeeded"
+fi
+expect_log writers "writer:5.0-r1 already exists and is never moved"
+[ "$(tag_digest writer 5.0-r1)" = "$D3" ] || fail "the tag of another writer was moved"
+[ "$(tag_digest bystander 5.0-r0)" = "$D2" ] || fail "an image was not tagged after another image lost its tag to a second writer"
+[ "$(tag_count)" = "$((before + 1))" ] || fail "expected exactly one tag write next to a refused one"
+
 [ "$(tag_digest app 1.0.0-r0)" = "$D1" ] || fail "r0 changed during the tests"
 [ "$(tag_digest app 1.0.0-r1)" = "$D2" ] || fail "r1 changed during the tests"
 if [ "$(cut -d= -f1 "$STORE/tag.log" | sort | uniq -d | wc -l | tr -d ' ')" != "0" ]; then

@@ -82,6 +82,7 @@ the publish job completed.
 | `tag_template` | no | Template for the commit tag. Default `{sha}`. See Tag templates. |
 | `ref_tag_template` | no | Template for the ref tag. Default `{ref}`. See Tag templates. |
 | `reproducible` | no | Builds packages and apko images without the commit and without a signing key, so the same inputs give the same digest. Default `false`. See Reproducible builds. |
+| `full_plan_on_default_branch` | no | Plans every image and package on every trusted push to the default branch. Default `false`. See Planning the full catalog on the default branch. |
 | `release` | no | Release tag mapping (see below). |
 | `shared_paths` | no | Changed-file patterns that plan every image and package. |
 | `packages` | no | Melange packages (see below). Names match `^[a-z0-9][a-z0-9._-]*$`. |
@@ -680,7 +681,8 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
 - `package`: the APK package whose locked version names the tags. When the
   image's `needs_packages` names exactly one package, it defaults to
   `package.name` of that package's melange configuration. Otherwise it is
-  required.
+  required. It may contain one `{stream}` placeholder (see Packages named
+  after a version stream).
 - `suffix`: appended after `-r<N>`. Images that publish to one `repository`
   and resolve the same package version need different suffixes, or each would
   count the other's tags as its own revisions.
@@ -688,41 +690,111 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
 The image needs an apko builder with a `lockfile` on every config. Docker
 builders get no revision tags.
 
+#### Packages named after a version stream
+
+Some packages carry a version stream in their name, such as `proxy-3.6` for
+the 3.6 releases of `proxy`. When a lock refresh moves the image to
+`proxy-3.7`, a literal `package` would no longer be in the lock file. Write
+the stream as `{stream}` so the catalog entry stays the same:
+
+```json
+"revision_tags": {"package": "proxy-{stream}"}
+```
+
+- `{stream}` matches a dotted number and nothing else: `3`, `3.6`, `1.37`.
+  The rest of the name is matched literally and the whole name must match, so
+  `proxy-{stream}` matches `proxy-3.6` but not `proxy-3.6-compat` or
+  `proxy-cli-3.6`, and `tool-{stream}-default` matches `tool-1.37-default`
+  but not `tool-1.37`.
+- `package` takes at most one `{stream}`.
+- Exactly one package name in the lock file must match, and it must be the
+  same name on every image architecture. No match, or two different names,
+  fails the plan and lists the names.
+
+The plan prints the name it resolved, and the version of that package names
+the tags: after a move from `proxy-3.6` at `3.6.3` to `proxy-3.7` at `3.7.0`
+the image is tagged `3.7.0-r0` with no catalog change.
+
 The planner derives the version on every run, pull requests included, and
 prints one `revision tags:` line per variant. It fails the run when:
 
 - the package has no entry in the lock file for the image architectures, or
   several entries for one architecture;
+- a `package` with `{stream}` matches several package names;
 - the versions differ between architectures (a different APK `-r<N>` alone is
   not a difference);
 - the version cannot be part of a tag;
 - two opted-in variants share `repository`, version, and suffix.
 
 Tags are written by the `revision-tags` job, which runs once per trusted run
-after `publish`, `smoke`, and `published` succeeded, with the `release`
+after `publish`, `smoke`, and `published` finished, with the `release`
 environment. It does nothing unless the commit of the run is the current tip
-of the default branch, so an older run that finishes late does not tag. For
-each published variant it lists the repository, finds the highest
+of the default branch, so an older run that finishes late does not tag.
+
+Each variant is decided on its own. A variant is tagged only when its publish
+leg published a digest and every smoke leg planned for it passed for that
+digest. A variant that failed to publish or failed a smoke test is skipped
+and logged with `action=skipped`, and the other variants of the run are still
+tagged. The job fails when any variant was not tagged, and the run fails with
+it, as it already does for the failed publish or smoke leg.
+
+For each variant that passed, the job lists the repository, finds the highest
 `<version>-r<N><suffix>`, and:
 
 - tags `r0` when the version has no revision yet;
 - does nothing when the highest revision already points at the published
   digest;
-- otherwise tags the next revision, after checking that the tag does not
-  exist, and then checks that it resolves to the published digest.
+- otherwise lists the repository again, refuses to continue for that variant
+  when the next tag already exists, tags the next revision, and then checks
+  that it resolves to the published digest.
 
 An existing revision tag is never moved. The job logs one line per variant with
 the version, the previous tag and digest, the action, and the tag. A failure
 of the job fails `result`.
 
+The job is in the concurrency group `revision-tags-<owner>/<repository>` and
+is never cancelled while it runs, so one repository has one tag writer at a
+time, whichever workflow or run it comes from. A second job waits for the
+first. When a third job queues behind them, GitHub cancels the one that was
+waiting, and that run fails without tagging.
+
 Revision tags are most useful with `reproducible`, where a rebuild of the same
 inputs gives the same digest and therefore no new revision. Without it every
-run publishes a new digest and a new revision. A run whose smoke tests fail,
-or that is not on the tip of the default branch, creates no tag. A later full
-run tags whatever is missing.
+run publishes a new digest and a new revision. A run that is not on the tip
+of the default branch, or is cancelled, creates no tag. A later run that
+builds the same variants tags whatever is missing: a scheduled or dispatched
+full run, or the next push when the catalog sets
+`full_plan_on_default_branch`.
 
 The counter lives in the registry tags. A cleanup policy that deletes
 revision tags restarts the counter and reuses names, so it must keep them.
+
+### Planning the full catalog on the default branch
+
+By default a push to the default branch plans only what the push changed. A
+run that fails, is cancelled, or is replaced while it waits in a concurrency
+group then leaves its images unpublished until a schedule or a dispatch
+rebuilds them, and a run that finishes after a newer commit landed adds no
+revision tags.
+
+```json
+{
+  "version": 2,
+  "reproducible": true,
+  "full_plan_on_default_branch": true
+}
+```
+
+With `full_plan_on_default_branch`, every trusted push to the default branch
+plans every image and package, so the next push publishes and tags whatever
+an earlier run left behind. Nothing else changes: pull requests, merge
+groups, and pushes to other branches plan from their diff, release tags plan
+one image, and a dispatch with a `target` plans that image.
+
+Every push then builds the whole catalog, which costs runner time in
+proportion to its size. The flag is meant for catalogs that set
+`reproducible`: an unchanged image rebuilds to the digest it already has, so
+its tags move to the same content and its revision tag stays `unchanged`.
 
 ### Default branch aliases
 
@@ -761,6 +833,9 @@ Trusted runs:
   pull requests (a change to the catalog or a shared path plans the full
   catalog). When the push has no usable `before` commit (a new branch, or a
   commit no longer in the repository), the full catalog is planned;
+- with `full_plan_on_default_branch`, plan every image and package on every
+  default-branch push instead (see Planning the full catalog on the default
+  branch);
 - on a schedule, plan every image and package in the catalog. A scheduled
   run is the full rebuild that also catches anything a failed push run left
   unpublished;
@@ -791,9 +866,10 @@ Trusted runs:
 - merge docker manifest lists and attest apko and ko images and manifest lists
   with build provenance;
 - smoke test every architecture of the pushed digest (amd64 on the standard
-  runner, arm64 on the arm runner), pulling by digest;
+  runner, arm64 on the arm runner), pulling by digest. When a publish leg
+  failed, the smoke legs of the images that were published still run;
 - add a revision tag to the apko variants of images that set `revision_tags`
-  (see Revision tags).
+  and passed their publish and smoke legs (see Revision tags).
 
 A ko image publishes `<registry>/<repository>` with no path suffix, under the
 `<sha_tag>` and `<ref_tag>` tags.
@@ -926,8 +1002,10 @@ platform manifest in the second registry has an SPDX SBOM referrer.
 `actions/plan-images/published-output.test.sh` checks the `published` output
 built from the plan and the published digests.
 `actions/revision-tag/revision-tag.test.sh` checks the revision tag decisions
-against a fake `crane`, and the self-test workflow runs the same script against
-a local registry. The self-test workflow also
+against a fake `crane`, including a failed sibling image and a tag created by
+a second writer between the listing and the write, and the self-test workflow
+runs the same script and the same two cases against a local registry. The
+self-test workflow also
 builds the melange fixtures and their apko image twice with `reproducible`, in
 two jobs on two different commits, and fails unless both give the same package
 sha256 values and the same image digest. Each of those jobs promotes its

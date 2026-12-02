@@ -4,7 +4,10 @@ description: >
   revision_tags in the catalog. N starts at 0 for a version and goes up by one
   when the published digest differs from the highest existing revision. An
   existing revision tag is never moved. Nothing is tagged unless the commit is
-  the current tip of the default branch. The calling job must authenticate to
+  the current tip of the default branch. Each image is decided on its own: an
+  image without a published digest, or with a planned smoke test that did not
+  pass for that digest, is skipped, the others are tagged, and the action
+  fails when any image was not tagged. The calling job must authenticate to
   Google Cloud first.
 
 inputs:
@@ -14,6 +17,14 @@ inputs:
   images:
     description: 'JSON array of the images this run published, with id and digest.'
     required: true
+  smoke_matrix:
+    description: 'JSON array from the smoke_matrix output of actions/plan-images. Every leg whose final_artifact is final-<id> must have passed before the image <id> is tagged.'
+    required: false
+    default: '[]'
+  smoke_passed_dir:
+    description: 'Directory with one <smoke leg id>.txt file per passed smoke leg, holding the digest that leg tested.'
+    required: false
+    default: ''
   repository:
     description: 'Repository that owns the default branch, owner/name.'
     required: true
@@ -81,4 +92,6 @@ runs:
       env:
         REVISION_MATRIX: ${{ inputs.revision_matrix }}
         IMAGES: ${{ inputs.images }}
+        SMOKE_MATRIX: ${{ inputs.smoke_matrix }}
+        SMOKE_PASSED_DIR: ${{ inputs.smoke_passed_dir }}
       run: bash "${GITHUB_ACTION_PATH}/revision-tag.sh"

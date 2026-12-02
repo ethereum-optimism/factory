@@ -245,6 +245,112 @@ jobs:
           tag "$SECOND"
           expect_tags "1.2.3_p1-r0 1.2.3_p1-r1 "
 
+      - name: Tag the images that passed next to a failed sibling
+        env:
+          REGISTRY: ${{ steps.registry.outputs.address }}
+          FIRST: ${{ steps.images.outputs.first }}
+          SECOND: ${{ steps.images.outputs.second }}
+        run: |
+          set -euo pipefail
+          for repository in passed untested unpublished; do
+            crane copy "${REGISTRY}/selftest/revision@${FIRST}" "${REGISTRY}/selftest/${repository}:first"
+            crane copy "${REGISTRY}/selftest/revision@${SECOND}" "${REGISTRY}/selftest/${repository}:second"
+          done
+          matrix="$(jq -c -n --arg registry "$REGISTRY" '[("passed", "untested", "unpublished")
+            | {id: "\(.)-apko", registry: $registry, repository: "selftest/\(.)", version: "2.0.0", suffix: ""}]')"
+          smoke="$(jq -c -n '[("passed", "untested", "unpublished") as $n | ("amd64", "arm64")
+            | {id: "\($n)-apko-\(.)", final_artifact: "final-\($n)-apko"}]')"
+          passed="$(mktemp -d "$RUNNER_TEMP/smoke-passed.XXXXXX")"
+          echo "$FIRST" > "$passed/passed-apko-amd64.txt"
+          echo "$FIRST" > "$passed/passed-apko-arm64.txt"
+          echo "$FIRST" > "$passed/untested-apko-amd64.txt"
+          images="$(jq -c -n --arg digest "$FIRST" '[{id: "passed-apko", digest: $digest}, {id: "untested-apko", digest: $digest}]')"
+          revisions() {
+            crane ls "${REGISTRY}/selftest/$1" | { grep -- '-r[0-9]' || true; } | sort | tr '\n' ' '
+          }
+          expect_revisions() {
+            local actual
+            actual="$(revisions "$1")"
+            if [ "$actual" != "$2" ]; then
+              echo "::error::revision tags of $1 are '${actual}', expected '$2'" >&2
+              exit 1
+            fi
+          }
+
+          if REVISION_MATRIX="$matrix" IMAGES="$images" SMOKE_MATRIX="$smoke" SMOKE_PASSED_DIR="$passed" \
+              bash actions/revision-tag/revision-tag.sh; then
+            echo "::error::a run with a failed sibling reported success" >&2
+            exit 1
+          fi
+          expect_revisions passed "2.0.0-r0 "
+          expect_revisions untested ""
+          expect_revisions unpublished ""
+          if [ "$(crane digest "${REGISTRY}/selftest/passed:2.0.0-r0")" != "$FIRST" ]; then
+            echo "::error::2.0.0-r0 does not resolve to the published digest" >&2
+            exit 1
+          fi
+
+          echo "$FIRST" > "$passed/untested-apko-arm64.txt"
+          echo "$SECOND" > "$passed/unpublished-apko-amd64.txt"
+          echo "$SECOND" > "$passed/unpublished-apko-arm64.txt"
+          images="$(jq -c -n --arg first "$FIRST" --arg second "$SECOND" '[{id: "passed-apko", digest: $first},
+            {id: "untested-apko", digest: $first}, {id: "unpublished-apko", digest: $second}]')"
+          REVISION_MATRIX="$matrix" IMAGES="$images" SMOKE_MATRIX="$smoke" SMOKE_PASSED_DIR="$passed" \
+            bash actions/revision-tag/revision-tag.sh
+          expect_revisions passed "2.0.0-r0 "
+          expect_revisions untested "2.0.0-r0 "
+          expect_revisions unpublished "2.0.0-r0 "
+
+      - name: Refuse to move a tag that a second writer created
+        env:
+          REGISTRY: ${{ steps.registry.outputs.address }}
+          FIRST: ${{ steps.images.outputs.first }}
+          SECOND: ${{ steps.images.outputs.second }}
+        run: |
+          set -euo pipefail
+          repo="${REGISTRY}/selftest/passed"
+          real_crane="$(command -v crane)"
+          shim="$(mktemp -d "$RUNNER_TEMP/crane-shim.XXXXXX")"
+          cat > "$shim/crane" <<'SHIM'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ "$1" = "ls" ]; then
+            calls=0
+            [ ! -f "$SHIM_STATE" ] || calls="$(cat "$SHIM_STATE")"
+            calls=$((calls + 1))
+            printf '%s' "$calls" > "$SHIM_STATE"
+            if [ "$calls" -eq 2 ]; then
+              "$REAL_CRANE" tag "$OTHER_WRITER_IMAGE" "$OTHER_WRITER_TAG"
+            fi
+          fi
+          exec "$REAL_CRANE" "$@"
+          SHIM
+          chmod +x "$shim/crane"
+          matrix="$(jq -c -n --arg registry "$REGISTRY" '[{id: "passed-apko", registry: $registry, repository: "selftest/passed", version: "2.0.0", suffix: ""}]')"
+          images="$(jq -c -n --arg digest "$SECOND" '[{id: "passed-apko", digest: $digest}]')"
+          if PATH="$shim:$PATH" REAL_CRANE="$real_crane" SHIM_STATE="$shim/calls" \
+              OTHER_WRITER_IMAGE="${repo}@${FIRST}" OTHER_WRITER_TAG="2.0.0-r1" \
+              REVISION_MATRIX="$matrix" IMAGES="$images" bash actions/revision-tag/revision-tag.sh > "$shim/log" 2>&1; then
+            cat "$shim/log"
+            echo "::error::a tag created by a second writer was accepted" >&2
+            exit 1
+          fi
+          cat "$shim/log"
+          grep -q -F '2.0.0-r1 already exists and is never moved' "$shim/log"
+          if [ "$(crane digest "${repo}:2.0.0-r1")" != "$FIRST" ]; then
+            echo "::error::the tag of the second writer was moved" >&2
+            exit 1
+          fi
+          REVISION_MATRIX="$matrix" IMAGES="$images" bash actions/revision-tag/revision-tag.sh
+          if [ "$(crane digest "${repo}:2.0.0-r2")" != "$SECOND" ]; then
+            echo "::error::the next run did not tag 2.0.0-r2" >&2
+            exit 1
+          fi
+          if [ "$(crane digest "${repo}:2.0.0-r1")" != "$FIRST" ]; then
+            echo "::error::2.0.0-r1 moved on the next run" >&2
+            exit 1
+          fi
+
       - name: Stop registry
         if: always() && steps.registry.outputs.container != ''
         env:
