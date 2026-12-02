@@ -249,6 +249,19 @@ def norm_smoke($s):
       verify_version: ($s.verify_version // false)
     };
 
+def norm_revision_tags($n; $r):
+  if $r == null then null
+  elif ($r | type) != "object" then error("image \($n): revision_tags must be an object")
+  else
+    ($r | keys - ["package", "suffix"]) as $unknown
+    | if ($unknown | length) > 0 then error("image \($n): revision_tags: unknown field \($unknown[0])") else . end
+    | {package: ($r.package // ""), suffix: ($r.suffix // "")}
+    | if (.package | type) != "string" or (.package != "" and (.package | test("^[a-zA-Z0-9][a-zA-Z0-9._+-]*$") | not))
+        then error("image \($n): revision_tags.package must be an APK package name") else . end
+    | if (.suffix | type) != "string" or (.suffix | test("^[a-zA-Z0-9.-]*$") | not)
+        then error("image \($n): revision_tags.suffix may only contain letters, digits, dot, dash") else . end
+  end;
+
 def norm_image($n):
   if type != "object" then error("image \($n) must be an object") else . end
   | . as $i
@@ -264,7 +277,8 @@ def norm_image($n):
       builders: $builders,
       archs: $iarchs,
       paths: (($i.paths // []) + [(($builders.apko.configs // [])[].config)]),
-      smoke: $ismoke
+      smoke: $ismoke,
+      revision_tags: norm_revision_tags($n; $i.revision_tags)
     }
   | .primary = (
       if ($i.primary // null) != null then $i.primary
@@ -332,7 +346,16 @@ def validate_image($n; $pkgs):
             then error("image \($n): needs_packages must name entries in packages") else . end))
     else . end
   | if (.smoke.verify_version | type) != "boolean"
-      then error("image \($n): smoke.verify_version must be boolean") else . end;
+      then error("image \($n): smoke.verify_version must be boolean") else . end
+  | if .revision_tags != null then
+      (if .builders.apko == null
+         then error("image \($n): revision_tags needs an apko builder") else . end)
+      | (if any(.builders.apko.configs[]; .lockfile == "")
+           then error("image \($n): revision_tags needs a lockfile on every apko config") else . end)
+      | (.revision_tags.suffix as $s
+         | if any(.builders.apko.configs[]; ($s + .tag_suffix) | test("^[0-9]"))
+             then error("image \($n): revision_tags.suffix followed by tag_suffix must not start with a digit") else . end)
+    else . end;
 
 def tpl_placeholders: ["{version}", "{date}", "{sha12}", "{sha}", "{ref}"];
 
@@ -1014,6 +1037,76 @@ JQ
   echo "apk_registry: every repository and locked URL is under https://${host}${prefix}"
 }
 
+# Derives the version of every image that sets revision_tags from its lock
+# file, prints it, and writes the entries to $WORK/revisions.json. Fails when a
+# version cannot be derived or when two entries would share a revision tag.
+plan_revision_tags() {
+  local id image repository lockfile package suffix archs needs cfg result version line failures=()
+  local entries="$WORK/revisions.jsonl" registry
+  registry=$(jq -r '.registry' "$MODEL")
+  : > "$entries"
+  while IFS=$'\x1f' read -r id image repository lockfile package suffix archs needs cfg; do
+    [[ -n "$id" ]] || continue
+    if [[ -z "$package" ]]; then
+      if [[ -z "$needs" || "$needs" == *,* ]]; then
+        failures+=("image $image: revision_tags.package is required unless the image needs exactly one package")
+        continue
+      fi
+      package=$(yq -r '.package.name // ""' "$cfg" 2>/dev/null || true)
+      if [[ -z "$package" ]]; then
+        failures+=("image $image: melange config $cfg has no package.name")
+        continue
+      fi
+    fi
+    if [[ ! -f "$lockfile" ]]; then
+      failures+=("image $image: lock file $lockfile not found")
+      continue
+    fi
+    result=$(jq -r --arg pkg "$package" --arg archs "$archs" '
+      ($archs | split(",") | map(if . == "amd64" then "x86_64" elif . == "arm64" then "aarch64" else . end)) as $want
+      | [.contents.packages // [] | .[] | select(.name == $pkg) | select(.architecture as $a | $want | index($a))] as $hits
+      | if ($hits | length) == 0 then "error\tno entry for package \($pkg)"
+        elif ($hits | group_by(.architecture) | any(length > 1)) then "error\tseveral entries for package \($pkg)"
+        else ($hits | map((.version // "") | sub("-r[0-9]+$"; "")) | unique) as $versions
+          | if ($versions | length) > 1 then "error\tpackage \($pkg) has different versions across architectures: \($versions | join(", "))"
+            else "ok\t\($versions[0])" end
+        end' "$lockfile" 2>/dev/null || printf 'error\tnot valid JSON')
+    if [[ "$result" != ok$'\t'* ]]; then
+      failures+=("image $image: lock file $lockfile: ${result#*$'\t'}")
+      continue
+    fi
+    version="${result#*$'\t'}"
+    if [[ ! "${version}-r0${suffix}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,117}$ ]]; then
+      failures+=("image $image: version '$version' of package $package does not give a valid tag")
+      continue
+    fi
+    jq -c -n --arg id "$id" --arg image "$image" --arg registry "$registry" --arg repository "$repository" \
+      --arg lockfile "$lockfile" --arg package "$package" --arg suffix "$suffix" --arg archs "$archs" --arg version "$version" \
+      '{id: $id, image: $image, registry: $registry, repository: $repository, lockfile: $lockfile,
+        package: $package, suffix: $suffix, archs: $archs, version: $version}' >> "$entries"
+    echo "revision tags: $id package $package version $version (tags ${version}-r<N>${suffix} in $repository)"
+  done < <(jq -r "${JQ_LIB}"' . as $m | .images | to_entries[] | .key as $n | .value as $i
+      | select($i.revision_tags != null)
+      | $i.builders.apko.configs[] as $v
+      | ($i.builders.apko.needs_packages) as $needs
+      | (if ($needs | length) == 1 then ($m.packages[$needs[0]]
+            | if .source != null and .source.root then (.source.path + "/" + .config) else .config end) else "" end) as $cfg
+      | ["\($n)-apko\($v.tag_suffix | sanitize_suffix)", $n, $i.repository, $v.lockfile, $i.revision_tags.package,
+         ($i.revision_tags.suffix + $v.tag_suffix), ($i.builders.apko.archs | join(",")), ($needs | join(",")), $cfg]
+      | join("\u001f")' "$MODEL")
+  jq -c -s '.' "$entries" > "$WORK/revisions.json"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && failures+=("$line")
+  done < <(jq -r 'group_by([.repository, .version, .suffix])[] | select(length > 1)
+      | "images \(map(.id) | join(", ")) share repository \(.[0].repository), version \(.[0].version) and suffix \"\(.[0].suffix)\", so their revision tags would collide; set a different revision_tags.suffix on each"' "$WORK/revisions.json")
+  if [[ ${#failures[@]} -gt 0 ]]; then
+    for line in "${failures[@]}"; do
+      echo "::error::$line" >&2
+    done
+    exit 1
+  fi
+}
+
 # True for pull requests that run without an OIDC token: from a fork or
 # opened by Dependabot.
 run_without_oidc() {
@@ -1056,6 +1149,7 @@ main() {
   normalize_catalog
   check_slim_variants
   check_apk_registry
+  plan_revision_tags
   local hook_kv
   hook_kv=$(run_hook)
 
@@ -1134,6 +1228,7 @@ main() {
   local outputs
   outputs=$(jq -c -n \
     --slurpfile m "$MODEL" \
+    --slurpfile revisions "$WORK/revisions.json" \
     --argjson images "$images_json" \
     --argjson pkgs "$packages_json" \
     --argjson trusted "$TRUSTED" \
@@ -1376,6 +1471,8 @@ main() {
             lockfiles: $locks,
             archs: (if $trusted then [] else ["x86_64"] end)
           } end) as $apk_fetch
+      | ([$publish[] | select(.kind == "apko") | .id]) as $published_ids
+      | ([$revisions[0][] | select(.id as $id | $published_ids | index($id))]) as $revision
       | {
           trusted: ($trusted | tostring),
           is_release: $is_release,
@@ -1392,7 +1489,9 @@ main() {
           manifest_matrix: ($manifest | tojson),
           smoke_matrix: ($smoke | tojson),
           selected_images: ($images | join(",")),
-          selected_packages: ($pkgs | join(","))
+          selected_packages: ($pkgs | join(",")),
+          has_revision_tags: (($revision | length) > 0 | tostring),
+          revision_matrix: ($revision | tojson)
         }
     ')
 
@@ -1424,7 +1523,7 @@ main() {
   fi
 
   jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$outputs" >> "$GITHUB_OUTPUT"
-  jq -r '"selected images: \(.selected_images)\nselected packages: \(.selected_packages)\nbuild legs: \(.build_matrix | fromjson | length)\npackage legs: \(.packages_matrix | fromjson | length)\npublish legs: \(.publish_matrix | fromjson | length)\nmanifest legs: \(.manifest_matrix | fromjson | length)\nsmoke legs: \(.smoke_matrix | fromjson | length)\nlock files to fetch: \(.apk_fetch | fromjson | .lockfiles // [] | length)"' <<< "$outputs"
+  jq -r '"selected images: \(.selected_images)\nselected packages: \(.selected_packages)\nbuild legs: \(.build_matrix | fromjson | length)\npackage legs: \(.packages_matrix | fromjson | length)\npublish legs: \(.publish_matrix | fromjson | length)\nmanifest legs: \(.manifest_matrix | fromjson | length)\nsmoke legs: \(.smoke_matrix | fromjson | length)\nlock files to fetch: \(.apk_fetch | fromjson | .lockfiles // [] | length)\nrevision tag entries: \(.revision_matrix | fromjson | length)"' <<< "$outputs"
 }
 
 main

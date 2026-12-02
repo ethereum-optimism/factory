@@ -59,6 +59,8 @@ jobs:
       smoke_matrix: ${{ steps.plan.outputs.smoke_matrix }}
       has_apk_fetch: ${{ steps.plan.outputs.has_apk_fetch }}
       apk_fetch: ${{ steps.plan.outputs.apk_fetch }}
+      has_revision_tags: ${{ steps.plan.outputs.has_revision_tags }}
+      revision_matrix: ${{ steps.plan.outputs.revision_matrix }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
@@ -914,9 +916,71 @@ jobs:
           echo "images=$images" >> "$GITHUB_OUTPUT"
           jq -r '.[] | "\(.ref)@\(.digest)"' <<< "$images"
 
+  revision-tags:
+    name: revision-tags
+    needs: [plan, publish, publish-manifest, smoke, published]
+    if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_revision_tags == 'true' && needs.publish.result == 'success' && (needs.publish-manifest.result == 'success' || needs.publish-manifest.result == 'skipped') && (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') && needs.published.result == 'success' }}
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Require the factory pin
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_REPOSITORY: ${{ job.workflow_repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FACTORY_SHA" ] || [ -z "$FACTORY_REPOSITORY" ]; then
+            echo "::error::job.workflow_sha and job.workflow_repository are required to locate the factory actions" >&2
+            exit 1
+          fi
+
+      - name: Checkout factory actions
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory
+          persist-credentials: false
+
+      - name: Verify factory checkout
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git -C .factory rev-parse HEAD)"
+          if [ "$actual" != "$FACTORY_SHA" ]; then
+            echo "::error::factory checkout is $actual, expected $FACTORY_SHA" >&2
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: oplabs-tools-artifacts
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          create_credentials_file: true
+
+      - name: Tag image revisions
+        uses: ./.factory/actions/revision-tag
+        with:
+          revision_matrix: ${{ needs.plan.outputs.revision_matrix }}
+          images: ${{ needs.published.outputs.images }}
+          repository: ${{ github.repository }}
+          default_branch: ${{ github.event.repository.default_branch }}
+          sha: ${{ github.sha }}
+          token: ${{ github.token }}
+
   result:
     name: result
-    needs: [plan, fetch-apks, packages, build, publish, publish-manifest, smoke, published]
+    needs: [plan, fetch-apks, packages, build, publish, publish-manifest, smoke, published, revision-tags]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions: {}
@@ -931,6 +995,7 @@ jobs:
           MANIFEST_RESULT: ${{ needs.publish-manifest.result }}
           SMOKE_RESULT: ${{ needs.smoke.result }}
           PUBLISHED_RESULT: ${{ needs.published.result }}
+          REVISION_TAGS_RESULT: ${{ needs.revision-tags.result }}
           HAS_BUILDS: ${{ needs.plan.outputs.has_builds }}
           HAS_PUBLISH: ${{ needs.plan.outputs.has_publish }}
         run: |
@@ -940,7 +1005,8 @@ jobs:
             failures+=("plan: $PLAN_RESULT")
           fi
           for entry in "fetch-apks:$FETCH_RESULT" "packages:$PACKAGES_RESULT" "build:$BUILD_RESULT" "publish:$PUBLISH_RESULT" \
-                       "publish-manifest:$MANIFEST_RESULT" "smoke:$SMOKE_RESULT" "published:$PUBLISHED_RESULT"; do
+                       "publish-manifest:$MANIFEST_RESULT" "smoke:$SMOKE_RESULT" "published:$PUBLISHED_RESULT" \
+                       "revision-tags:$REVISION_TAGS_RESULT"; do
             name="${entry%%:*}"
             value="${entry#*:}"
             case "$value" in

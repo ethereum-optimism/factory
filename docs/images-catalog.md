@@ -249,6 +249,9 @@ When an image has both builders, `primary` is required. Other image fields:
   image. See Tag templates.
 - `reproducible`: overrides the top-level value for the apko builder of this
   image. See Reproducible builds.
+- `revision_tags`: object with optional `package` and `suffix`. Adds an
+  immutable `<version>-r<N>` tag to the apko variants of this image. See
+  Revision tags.
 
 Resolution order for each builder's architectures: the builder's `archs`, then
 the image `archs`, then both architectures. Example: an image still built with
@@ -624,6 +627,103 @@ Both entries publish to `example/geth`. A main commit publishes
 `v1.17` ref tags. Release tags still name the catalog entry, for example
 `geth-v1-17/v1.17.2`.
 
+### Revision tags
+
+`revision_tags` on an image adds an immutable, readable tag to each of its apko
+variants:
+
+```
+<version>-r<N><suffix><tag_suffix>
+```
+
+- `<version>` is the version of one APK package in the variant's lock file,
+  without the APK `-r<N>`. A lock entry `1.17.10_p1-r0` gives `1.17.10_p1`,
+  and `8.23.0-r4` gives `8.23.0`. It is never typed in the catalog.
+- `r<N>` is the image revision. It starts at `r0` for a version and goes up
+  by one each time the published digest differs from the digest of the highest
+  existing revision of that version. A new version starts again at `r0`.
+- `<suffix>` is `revision_tags.suffix`, and `<tag_suffix>` is the variant's
+  `tag_suffix`.
+
+The `-r<N>` of the tag is the revision of the image, not the APK epoch of the
+package. An image whose lock file has `curl=8.23.0-r4` is tagged `8.23.0-r0`
+the first time, and `8.23.0-r1` when any of its content changes, whether or
+not the `curl` package itself changed. The APK revision of every package stays
+visible in the lock file and in the SBOM.
+
+```json
+"images": {
+  "geth-v1-17": {
+    "builders": {"apko": {"config": "geth/v1.17/apko.yaml", "lockfile": "geth/v1.17/apko.lock.json", "needs_packages": ["geth-v1-17"]}},
+    "revision_tags": {}
+  },
+  "curl-v8": {
+    "repository": "example/curl",
+    "version": "v8",
+    "builders": {"apko": {"config": "curl/apko.yaml", "lockfile": "curl/apko.lock.json"}},
+    "revision_tags": {"package": "curl"}
+  },
+  "curl-v8-dev": {
+    "repository": "example/curl",
+    "version": "v8-dev",
+    "builders": {"apko": {"config": "curl/apko-dev.yaml", "lockfile": "curl/apko-dev.lock.json"}},
+    "revision_tags": {"package": "curl", "suffix": "-dev"}
+  }
+}
+```
+
+With `curl=8.23.0-r4` in both lock files, `example/curl` gets `8.23.0-r0` and
+`8.23.0-r0-dev`. The other tags of the images are unchanged.
+
+Both keys are optional, and the presence of `revision_tags` opts the image in:
+
+- `package`: the APK package whose locked version names the tags. When the
+  image's `needs_packages` names exactly one package, it defaults to
+  `package.name` of that package's melange configuration. Otherwise it is
+  required.
+- `suffix`: appended after `-r<N>`. Images that publish to one `repository`
+  and resolve the same package version need different suffixes, or each would
+  count the other's tags as its own revisions.
+
+The image needs an apko builder with a `lockfile` on every config. Docker
+builders get no revision tags.
+
+The planner derives the version on every run, pull requests included, and
+prints one `revision tags:` line per variant. It fails the run when:
+
+- the package has no entry in the lock file for the image architectures, or
+  several entries for one architecture;
+- the versions differ between architectures (a different APK `-r<N>` alone is
+  not a difference);
+- the version cannot be part of a tag;
+- two opted-in variants share `repository`, version, and suffix.
+
+Tags are written by the `revision-tags` job, which runs once per trusted run
+after `publish`, `smoke`, and `published` succeeded, with the `release`
+environment. It does nothing unless the commit of the run is the current tip
+of the default branch, so an older run that finishes late does not tag. For
+each published variant it lists the repository, finds the highest
+`<version>-r<N><suffix>`, and:
+
+- tags `r0` when the version has no revision yet;
+- does nothing when the highest revision already points at the published
+  digest;
+- otherwise tags the next revision, after checking that the tag does not
+  exist, and then checks that it resolves to the published digest.
+
+An existing revision tag is never moved. The job logs one line per variant with
+the version, the previous tag and digest, the action, and the tag. A failure
+of the job fails `result`.
+
+Revision tags are most useful with `reproducible`, where a rebuild of the same
+inputs gives the same digest and therefore no new revision. Without it every
+run publishes a new digest and a new revision. A run whose smoke tests fail,
+or that is not on the tip of the default branch, creates no tag. A later full
+run tags whatever is missing.
+
+The counter lives in the registry tags. A cleanup policy that deletes
+revision tags restarts the counter and reuses names, so it must keep them.
+
 ### Default branch aliases
 
 The top-level `default_branch_tags` (or the image's own list) names alias tags such as
@@ -689,7 +789,9 @@ Trusted runs:
   package, file, and relationship counts, and SBOM SHA-256. Artifacts are
   retained for 30 days;
 - smoke test every architecture of the pushed digest (amd64 on the standard
-  runner, arm64 on the arm runner), pulling by digest.
+  runner, arm64 on the arm runner), pulling by digest;
+- add a revision tag to the apko variants of images that set `revision_tags`
+  (see Revision tags).
 
 A ko image publishes `<registry>/<repository>` with no path suffix, under the
 `<sha_tag>` and `<ref_tag>` tags.
@@ -805,7 +907,10 @@ verification against a fake `crane`. The self-test workflow builds a docker,
 an apko, and a ko fixture into a staging registry, smoke tests the staged
 digest, promotes it to a second local registry, and smoke tests the copy.
 `actions/plan-images/published-output.test.sh` checks the `published` output
-built from the plan and the published digests. The self-test workflow also
+built from the plan and the published digests.
+`actions/revision-tag/revision-tag.test.sh` checks the revision tag decisions
+against a fake `crane`, and the self-test workflow runs the same script against
+a local registry. The self-test workflow also
 builds the melange fixtures and their apko image twice with `reproducible`, in
 two jobs on two different commits, and fails unless both give the same package
 sha256 values and the same image digest.

@@ -66,6 +66,12 @@ outputs:
   apk_fetch:
     description: 'JSON request for actions/fetch-apks: registry host, path prefix, redirect hosts, identity, lock files and architectures. "{}" when nothing is fetched.'
     value: ${{ steps.plan.outputs.apk_fetch }}
+  has_revision_tags:
+    description: '"true" when any published apko variant sets revision_tags.'
+    value: ${{ steps.plan.outputs.has_revision_tags }}
+  revision_matrix:
+    description: 'JSON array of the published apko variants that set revision_tags: {id, image, registry, repository, lockfile, package, suffix, archs, version}. version is the locked version of package without the APK -r<N>. "[]" on untrusted runs.'
+    value: ${{ steps.plan.outputs.revision_matrix }}
 
 runs:
   using: composite
