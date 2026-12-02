@@ -42,6 +42,7 @@ jobs:
   plan:
     name: plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -120,6 +121,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.has_apk_fetch == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -187,6 +189,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.packages_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -234,6 +237,7 @@ jobs:
       - name: Download APK cache
         if: matrix.env_lockfile != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           name: apk-cache
           path: ${{ runner.temp }}/apk-cache
@@ -270,6 +274,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.build_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -316,6 +321,7 @@ jobs:
       - name: Download APK cache
         if: matrix.lockfile != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           name: apk-cache
           path: ${{ runner.temp }}/apk-cache
@@ -323,6 +329,7 @@ jobs:
       - name: Download package digests
         if: matrix.lockfile != '' && matrix.needs_packages != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: apk-digests-*
           path: ${{ runner.temp }}/apk-digests
@@ -331,6 +338,7 @@ jobs:
       - name: Download APK artifacts
         if: matrix.needs_packages != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: apks-*
           path: ${{ runner.temp }}/apks
@@ -400,6 +408,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.publish_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -449,6 +458,7 @@ jobs:
       - name: Download APK cache
         if: matrix.lockfile != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           name: apk-cache
           path: ${{ runner.temp }}/apk-cache
@@ -456,6 +466,7 @@ jobs:
       - name: Download package digests
         if: matrix.lockfile != '' && matrix.needs_packages != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: apk-digests-*
           path: ${{ runner.temp }}/apk-digests
@@ -464,6 +475,7 @@ jobs:
       - name: Download APK artifacts
         if: matrix.needs_packages != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: apks-*
           path: ${{ runner.temp }}/apks
@@ -642,6 +654,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.manifest_matrix) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -697,6 +710,7 @@ jobs:
 
       - name: Download pushed digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: ${{ matrix.pushed_pattern }}
           path: ${{ runner.temp }}/pushed
@@ -773,6 +787,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.smoke_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -834,6 +849,7 @@ jobs:
 
       - name: Download published digest
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           name: ${{ matrix.final_artifact }}
           path: ${{ runner.temp }}/final
@@ -864,6 +880,7 @@ jobs:
     needs: [plan, publish, publish-manifest]
     if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_publish == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -876,6 +893,7 @@ jobs:
 
       - name: Download published digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: final-*
           path: ${{ runner.temp }}/final
@@ -922,6 +940,7 @@ jobs:
     if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_revision_tags == 'true' && needs.publish.result == 'success' && (needs.publish-manifest.result == 'success' || needs.publish-manifest.result == 'skipped') && (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') && needs.published.result == 'success' }}
     environment: release
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -983,6 +1002,7 @@ jobs:
     needs: [plan, fetch-apks, packages, build, publish, publish-manifest, smoke, published, revision-tags]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Aggregate job results

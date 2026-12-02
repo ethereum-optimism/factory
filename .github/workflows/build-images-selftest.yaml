@@ -12,6 +12,7 @@ jobs:
   lint:
     name: lint and lint self-tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -41,6 +42,7 @@ jobs:
   stage-and-promote:
     name: stage, smoke, and promote (${{ matrix.kind }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -143,6 +145,7 @@ jobs:
   revision-tags:
     name: revision tags in a local registry
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -236,6 +239,7 @@ jobs:
   apko-revision:
     name: apko index carries the built commit as revision
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -278,6 +282,7 @@ jobs:
   reproducible-build:
     name: reproducible build (${{ matrix.run }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -454,11 +459,13 @@ jobs:
     name: reproducible builds give identical digests
     needs: reproducible-build
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
         with:
           pattern: reproducible-*
           path: ${{ runner.temp }}/reproducible
@@ -483,6 +490,7 @@ jobs:
   apko-sandbox-version:
     name: apko in the sandbox is the pinned op-apko
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -516,6 +524,7 @@ jobs:
   fetch-apks:
     name: fetch-apks verifies hashes and the allowlist
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
