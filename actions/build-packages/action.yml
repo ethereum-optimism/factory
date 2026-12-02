@@ -3,6 +3,8 @@ description: >
   Build one melange package for one architecture and upload its APK repository
   as the artifact apks-<package>-<arch>, signed with a key generated for the
   run, and the sha256 of every produced .apk as apk-digests-<package>-<arch>.
+  With reproducible, the packages are unsigned and carry no commit or date of
+  the build, so the same inputs produce the same .apk files.
   With env_lockfile, the build environment is installed offline from the
   apk-cache artifact with the lock file's strong checksums. Optionally checks out a source
   repository, restores and saves the melange cache, and applies build
@@ -82,6 +84,13 @@ inputs:
     description: 'With env_lockfile: apko cache directory from the apk-cache artifact.'
     required: false
     default: ''
+  reproducible:
+    description: >
+      "true" to build unsigned packages with a constant melange commit and
+      constant GIT_COMMIT and GIT_DATE, so the same inputs produce the same
+      .apk files.
+    required: false
+    default: 'false'
 
 outputs:
   digests:
@@ -274,6 +283,7 @@ runs:
 
     - name: Generate the package signing key
       id: signing_key
+      if: inputs.reproducible != 'true'
       shell: bash
       env:
         MELANGE_BIN: ${{ steps.melange.outputs.path }}
@@ -317,8 +327,16 @@ runs:
       shell: bash
       env:
         SOURCE_PATH: ${{ inputs.source_path }}
+        REPRODUCIBLE: ${{ inputs.reproducible }}
       run: |
         set -euo pipefail
+        if [ "$REPRODUCIBLE" = "true" ]; then
+          {
+            echo "commit=0000000000000000000000000000000000000000"
+            echo "date=0"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         source_dir="${GITHUB_WORKSPACE}/${SOURCE_PATH}"
         {
           echo "commit=$(git -C "$source_dir" rev-parse HEAD)"
@@ -341,6 +359,7 @@ runs:
         SIGNING_KEY: ${{ steps.signing_key.outputs.key }}
         ENV_LOCK: ${{ steps.env_lock.outputs.lock }}
         ENV_CACHE: ${{ steps.env_lock.outputs.cache }}
+        REPRODUCIBLE: ${{ inputs.reproducible }}
       run: |
         set -euo pipefail
         metadata_env="${RUNNER_TEMP}/melange-build.env"
@@ -373,11 +392,16 @@ runs:
         if [ -n "$ENV_LOCK" ]; then
           lock_args=(--env-lockfile "$ENV_LOCK" --offline --apk-cache-dir "$ENV_CACHE" --require-strong-checksums)
         fi
+        if [ "$REPRODUCIBLE" = "true" ]; then
+          provenance_args=(--git-commit=unknown)
+        else
+          provenance_args=(--signing-key "$SIGNING_KEY")
+        fi
         cd "$BUILD_ROOT"
         sudo env "PATH=$PATH" \
           "$MELANGE_BIN" build "$MELANGE_CONFIG" \
           --arch "$MELANGE_ARCH" \
-          --signing-key "$SIGNING_KEY" \
+          "${provenance_args[@]}" \
           "${lock_args[@]+"${lock_args[@]}"}" \
           --out-dir "${GITHUB_WORKSPACE}/apk-packages" \
           --source-dir "${GITHUB_WORKSPACE}/${SOURCE_PATH}" \

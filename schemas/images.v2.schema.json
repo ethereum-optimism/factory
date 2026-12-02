@@ -36,6 +36,10 @@
       "pattern": "^([a-zA-Z0-9.-]|\\{(version|date|sha12|sha|ref)\\})+$",
       "description": "Template for the ref tag. Same placeholders as tag_template. Defaults to {ref}. Builder prefixes and variant suffixes are added around the rendered value. An image can override it with its own ref_tag_template."
     },
+    "reproducible": {
+      "type": "boolean",
+      "description": "Builds melange packages and apko images without the commit, the commit date and a per-run signing key, so the same inputs produce the same package files and image digest. Meant for catalogs that repackage upstream sources. Packages are built unsigned with a constant melange commit and constant GIT_COMMIT and GIT_DATE, and apko images are published without the org.opencontainers.image.revision and org.opencontainers.image.source annotations of the checkout. Docker builders are not affected. Defaults to false. A package or an image can override it with its own reproducible."
+    },
     "release": {
       "type": "object",
       "additionalProperties": false,
@@ -239,6 +243,10 @@
         "env_lockfile": {
           "type": "string",
           "description": "melange environment lock file for this package, relative to the repository root, written by melange lock. Its packages and repository indexes are fetched by the fetch-apks job, and the package builds offline from them. It may not lock local packages. Requires apk_registry."
+        },
+        "reproducible": {
+          "type": "boolean",
+          "description": "Overrides the top-level reproducible for this package."
         }
       }
     },
@@ -288,6 +296,10 @@
           "type": "string",
           "pattern": "^([a-zA-Z0-9.-]|\\{(version|date|sha12|sha|ref)\\})+$",
           "description": "Overrides the top-level ref_tag_template for this image."
+        },
+        "reproducible": {
+          "type": "boolean",
+          "description": "Overrides the top-level reproducible for the apko builder of this image."
         },
         "archs": {
           "type": "array",

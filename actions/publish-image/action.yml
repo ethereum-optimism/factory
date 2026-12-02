@@ -66,6 +66,10 @@ inputs:
     description: 'apko kind only, with lockfile and repositories: directory of apk-digests files from the package legs. Each package the lock marks local is accepted only with one of these digests.'
     required: false
     default: ''
+  reproducible:
+    description: 'apko kind only: "true" to publish without the commit and repository of the checkout (apko --vcs=false), so the same inputs produce the same digest. Annotations declared in the apko configuration are kept.'
+    required: false
+    default: 'false'
   arch:
     description: 'docker-arch kind only: architecture to build and push, amd64 or arm64.'
     required: false
@@ -181,6 +185,7 @@ runs:
         APKO_CACHE_DIR: ${{ inputs.cache_dir }}
         APKO_DIGESTS_DIR: ${{ inputs.package_digests_dir }}
         APKO_BUILD_ROOT: ${{ runner.temp }}
+        APKO_REPRODUCIBLE: ${{ inputs.reproducible }}
       run: |
         set -euo pipefail
         config_path="${GITHUB_WORKSPACE}/${APKO_CONFIG}"
@@ -226,6 +231,7 @@ runs:
             done
           fi
         fi
+        [[ "$APKO_REPRODUCIBLE" == "true" ]] && mode_args+=(--vcs=false)
         /usr/bin/apko publish \
           "${mode_args[@]}" \
           --arch "$APKO_ARCHS" \
@@ -245,6 +251,7 @@ runs:
           -e APKO_LOCK_PATH="$lock_path" \
           -e APKO_CACHE_PATH="$cache_dir" \
           -e APKO_LOCAL_PACKAGES="$local_packages" \
+          -e APKO_REPRODUCIBLE \
           "$APKO_SANDBOX" -c "$apko_script"
 
         ref="$(tail -n 1 "${out_dir}/publish.digest")"

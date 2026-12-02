@@ -81,6 +81,7 @@ the publish job completed.
 | `default_branch_tags` | no | Alias tags, for example `latest`, published with the sha and ref tags on trusted default-branch runs. Letters, digits, dot, dash only. Default `[]`. See Default branch aliases. |
 | `tag_template` | no | Template for the commit tag. Default `{sha}`. See Tag templates. |
 | `ref_tag_template` | no | Template for the ref tag. Default `{ref}`. See Tag templates. |
+| `reproducible` | no | Builds packages and apko images without the commit and without a signing key, so the same inputs give the same digest. Default `false`. See Reproducible builds. |
 | `release` | no | Release tag mapping (see below). |
 | `shared_paths` | no | Changed-file patterns that plan every image and package. |
 | `packages` | no | Melange packages (see below). Names match `^[a-z0-9][a-z0-9._-]*$`. |
@@ -165,6 +166,7 @@ architecture.
 | `build_env` | `""` | `KEY=VALUE` lines added to the melange environment. |
 | `build_version` | `""` | Exported as `GIT_VERSION`. Release tags override it. |
 | `env_lockfile` | `""` | melange environment lock file written by `melange lock`. See Lock files. |
+| `reproducible` | top-level `reproducible` | Overrides the top-level value for this package. See Reproducible builds. |
 
 A `source` with `repository` set to the calling repository, `path` `"."`, and no `ref` is the calling repository checkout. It plans as an omitted `source`, and its `source_submodules` maps to `submodules`. Legacy v1 catalogs follow the same rule. A `source` with `path` `"."` for any other repository, or with a `ref` on the calling repository, is checked out under `.package-sources/<package>` with `root` set, so the checkout never replaces the calling repository's files. `root: false` with `path` `"."` is rejected.
 
@@ -245,6 +247,8 @@ When an image has both builders, `primary` is required. Other image fields:
   Letters, digits, dot, dash, starting with a letter or digit.
 - `tag_template`, `ref_tag_template`: override the top-level templates for this
   image. See Tag templates.
+- `reproducible`: overrides the top-level value for the apko builder of this
+  image. See Reproducible builds.
 
 Resolution order for each builder's architectures: the builder's `archs`, then
 the image `archs`, then both architectures. Example: an image still built with
@@ -471,7 +475,7 @@ A package with an `env_lockfile` installs its melange build environment from
 the `apk-cache` artifact with `melange build --env-lockfile --offline
 --apk-cache-dir --require-strong-checksums`. An environment lock may not contain
 local packages. Every package leg signs its packages with a key generated for
-that leg and never stored.
+that leg and never stored, unless the package is `reproducible`.
 
 Example:
 
@@ -483,6 +487,52 @@ Example:
   "redirect_hosts": ["*.storage.example.net"]
 }
 ```
+
+## Reproducible builds
+
+By default a build records the commit it ran on. apko writes the commit and the
+repository of the checkout to the `org.opencontainers.image.revision` and
+`org.opencontainers.image.source` annotations. melange writes the commit into
+every package, receives `GIT_COMMIT` and `GIT_DATE`, and signs the packages
+with a key generated for the leg. The image digest therefore changes with every
+commit and every run, even when the image content is the same.
+
+`"reproducible": true` removes those inputs. It is meant for catalogs that
+repackage upstream sources, where the commit of the calling repository is not
+part of the software. A repository that builds its own source, or that reads
+the revision annotation, keeps the default.
+
+Set it at the top level for every package and apko builder, or on one package
+or image. An entry's own value overrides the top-level value. Docker builders
+(`build`, `bake`, `ko`) are not affected.
+
+With `reproducible` on a package:
+
+- melange runs with `--git-commit=unknown`, so the commit of the checkout is
+  not written into the package or its SBOM;
+- `GIT_COMMIT` is forty zeros and `GIT_DATE` is `0`, for a `source` checkout
+  too. A commit that the build needs belongs in the melange configuration;
+- the package and its `APKINDEX` are not signed, and no key is generated.
+
+With `reproducible` on an image, trusted runs publish its apko variants with
+`apko publish --vcs=false`. Annotations declared in the apko configuration are
+kept as written. Untrusted builds are local tarballs and are unchanged.
+
+An image is reproducible only when every package in its `needs_packages` is
+reproducible too. Unsigned packages are accepted the same way as signed ones: a
+variant with a `lockfile` accepts each local package by the whole-file sha256
+from its package leg (`--local-package`), and a variant without one already
+runs with `--ignore-signatures`.
+
+The build provenance attestation still records the commit and the workflow run
+for the published digest. When a later run rebuilds the same digest, it adds
+its own attestation to that digest.
+
+Other inputs still change the digest: the catalog names of the packages an
+image needs (they are part of the local repository path that apko records),
+package versions resolved without a lock file, the tool versions pinned by the
+factory revision, and anything the melange pipeline itself makes
+non-deterministic.
 
 ## Tags
 
@@ -755,7 +805,10 @@ verification against a fake `crane`. The self-test workflow builds a docker,
 an apko, and a ko fixture into a staging registry, smoke tests the staged
 digest, promotes it to a second local registry, and smoke tests the copy.
 `actions/plan-images/published-output.test.sh` checks the `published` output
-built from the plan and the published digests.
+built from the plan and the published digests. The self-test workflow also
+builds the melange fixtures and their apko image twice with `reproducible`, in
+two jobs on two different commits, and fails unless both give the same package
+sha256 values and the same image digest.
 `actions/plan-images/plan-images.test.sh` covers normalization, validation,
 tag templates, shared repositories, tag and runner selection, legacy merging, hooks, notices, and change detection.
 `scripts/lint-untrusted-permissions.test.sh` runs the lint against the real

@@ -93,6 +93,8 @@ def is_one_of($v; $xs): any($xs[]; . == $v);
 
 def is_root_path: . == "" or . == "." or . == "./";
 
+def bool_flag($what): if type != "boolean" then error("\($what) must be true or false") else . end;
+
 def lockfile_path_ok:
   (type == "string") and test("^[A-Za-z0-9._-][A-Za-z0-9._/-]*$") and ((split("/") | any(. == "..")) | not);
 
@@ -382,8 +384,12 @@ def normalize_v2:
   | (if $c | has("default_branch_tags") then ($c.default_branch_tags | tag_list("default_branch_tags")) else [] end) as $top_tags
   | (if $c | has("tag_template") then ($c.tag_template | validate_template("tag_template"; true)) else "{sha}" end) as $top_tpl
   | (if $c | has("ref_tag_template") then ($c.ref_tag_template | validate_template("ref_tag_template"; false)) else "{ref}" end) as $top_ref_tpl
+  | (if $c | has("reproducible") then ($c.reproducible | bool_flag("reproducible")) else false end) as $top_repro
   | (reduce (($c.packages // {}) | to_entries[]) as $e ({};
-        .[$e.key] = ($e.value | norm_package($e.key) | validate_package($e.key)))) as $pkgs
+        .[$e.key] = ($e.value | norm_package($e.key) | validate_package($e.key)
+          | . + {reproducible: (if (($e.value // {}) | has("reproducible"))
+              then ($e.value.reproducible | bool_flag("packages.\($e.key).reproducible"))
+              else $top_repro end)}))) as $pkgs
   | ($pkgs | keys) as $pkgnames
   | {
       version: 2,
@@ -410,7 +416,10 @@ def normalize_v2:
               repository: (if ($e.value | has("repository")) then $e.value.repository else $e.key end),
               version: (if ($e.value | has("version")) then $e.value.version else "" end),
               tag_template: (if ($e.value | has("tag_template")) then $e.value.tag_template else $top_tpl end),
-              ref_tag_template: (if ($e.value | has("ref_tag_template")) then $e.value.ref_tag_template else $top_ref_tpl end)}
+              ref_tag_template: (if ($e.value | has("ref_tag_template")) then $e.value.ref_tag_template else $top_ref_tpl end),
+              reproducible: (if ($e.value | has("reproducible"))
+                then ($e.value.reproducible | bool_flag("images.\($e.key).reproducible"))
+                else $top_repro end)}
             | validate_image_tags($e.key))))
     }
   | validate_shared_repositories
@@ -1162,6 +1171,7 @@ main() {
               build_version: (if $version != "" then $version else $c.build_version end),
               env_lockfile: $c.env_lockfile
             } + (if $c.submodules == "false" then {} else {caller_submodules: $c.submodules} end)
+              + (if $c.reproducible then {reproducible: true} else {} end)
               + (if $c.source != null and $c.source.root then {build_dir: $c.source.path} else {} end))
         ]) as $packages
       | ([ if $trusted then empty else
@@ -1268,7 +1278,8 @@ main() {
                       ref_tag: ref_tag_for($m; $i; "apko"; $ctx; $v.tag_suffix),
                       registry: $m.registry,
                       repository: $i.repository
-                    } + smoke_fields($v.smoke; $version; (if has_member($i.builders.apko.archs; "amd64") then "amd64" else "" end))
+                    } + (if $i.reproducible then {reproducible: true} else {} end)
+                      + smoke_fields($v.smoke; $version; (if has_member($i.builders.apko.archs; "amd64") then "amd64" else "" end))
                       | with_alias(alias_tags_for($alias_on; $i.default_branch_tags; prefix_for($m; $i; "apko"); $v.tag_suffix))
                 ] else [] end)
               + (if $i.builders.docker and $i.builders.docker.mode == "ko" then [{
