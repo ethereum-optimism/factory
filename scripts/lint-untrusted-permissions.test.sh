@@ -127,8 +127,8 @@ elif name == "fetch_action_runs_workspace_script":
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(content)
 elif name == "fetch_extra_permission":
-    mutate("    if: needs.plan.outputs.has_apk_fetch == 'true'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      id-token: write\n",
-           "    if: needs.plan.outputs.has_apk_fetch == 'true'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      id-token: write\n      packages: write\n")
+    mutate("    if: needs.plan.outputs.has_apk_fetch == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      id-token: write\n",
+           "    if: needs.plan.outputs.has_apk_fetch == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      id-token: write\n      packages: write\n")
 elif name == "fetch_environment":
     mutate("  fetch-apks:\n    name: fetch-apks\n", "  fetch-apks:\n    name: fetch-apks\n    environment: release\n")
 elif name == "chainctl_outside_fetch":
