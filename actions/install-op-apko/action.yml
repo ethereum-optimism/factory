@@ -17,10 +17,10 @@ runs:
       id: install
       shell: bash
       env:
-        VERSION: v1.5.3-op.7
-        SHA256_LINUX_AMD64: fa3a5e9f4db36c4c8bfdf3d68e1b1e8b1be58a42f9a8c47816450e173594eb4d
-        SHA256_LINUX_ARM64: 60c0f52481a8f1f645378d87727da77903d1ed4d41ad89a61b855e4ec5fc912c
-        SHA256_DARWIN_ARM64: 9464678b33bec77fdbb042ae406bb86cf44d974cc4e314d6e5b35610e079e91e
+        VERSION: v1.5.3-op.8
+        SHA256_LINUX_AMD64: 18e981814096d6879225aa6a46067c05b55076aaf03d8eef8cdfde3b357a5b1c
+        SHA256_LINUX_ARM64: 28e2c2298ebbe82f8f3fdc52261ed6a57e16b02d41c0335336d30aac89298bea
+        SHA256_DARWIN_ARM64: 1525e04d7fc8e8c83ff480f7a5bb9917152f38db55bbbd4f5fed41838d90a813
       run: |
         set -euo pipefail
         case "${RUNNER_OS}/${RUNNER_ARCH}" in
