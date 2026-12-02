@@ -777,17 +777,19 @@ Trusted runs:
   builds (an apko or ko build without amd64 is only smoke tested after
   publishing). A failing smoke test publishes nothing for that leg;
 - copy the exact tested digest to the registry with `crane copy`, add the
-  tags, copy the `sha256-*` attachment tags (such as SBOMs that apko and ko
-  attach), and fail unless the published manifest and every tag resolve to the
-  tested digest (`actions/promote-image`). Docker architectures are copied by
-  digest only, and the manifest job tags the manifest list;
+  tags, copy the `sha256-*` attachment tags (such as the SBOM that ko
+  attaches), and fail unless the published manifest and every tag resolve to
+  the tested digest (`actions/promote-image`). Then copy by digest the OCI
+  referrers of the image and of each of its platform manifests, and fail
+  unless every copied referrer names its subject. An
+  `application/spdx+json` referrer is not copied when the registry already
+  lists one for the same subject, so promoting a digest again does not add a
+  second SBOM. An apko image is not published complete unless every platform
+  manifest has an `application/spdx+json` referrer. Docker architectures are
+  copied by digest
+  only, and the manifest job tags the manifest list;
 - merge docker manifest lists and attest apko and ko images and manifest lists
-  with build provenance. Generate the complete SPDX SBOM with syft from each
-  published digest and upload it with metadata as the
-  `sbom-<id>-attempt-<run_attempt>` workflow
-  artifact. The metadata records the image name and digest, workflow run,
-  package, file, and relationship counts, and SBOM SHA-256. Artifacts are
-  retained for 30 days;
+  with build provenance;
 - smoke test every architecture of the pushed digest (amd64 on the standard
   runner, arm64 on the arm runner), pulling by digest;
 - add a revision tag to the apko variants of images that set `revision_tags`
@@ -834,11 +836,6 @@ per apko or ko variant and per docker manifest list that the run published.
 | `name` | `<registry>/<repository>`. |
 | `ref` | `name:<commit tag>`. |
 | `digest` | Published digest, `sha256:...`. |
-| `sbom_artifact` | Workflow artifact name, `sbom-<id>-attempt-<run_attempt>`, containing the complete SPDX JSON file and `metadata.json`. |
-
-Download the named artifact from the same workflow run. Its `metadata.json`
-binds the SBOM filename and SHA-256 to the published image name and digest,
-and records the package, file, and relationship counts.
 
 The output is an empty string on untrusted runs, where the job that sets it
 does not run, and `[]` on a trusted run that published nothing. A caller
@@ -863,6 +860,22 @@ jobs:
     steps:
       - run: echo "scan ${{ matrix.name }}@${{ matrix.digest }}"
 ```
+
+## SBOMs
+
+Every published image carries an SPDX SBOM in the registry, next to the image.
+The workflow stores no SBOM as a workflow artifact.
+
+| Builder | Where the SBOM is | How to read it |
+| --- | --- | --- |
+| apko | One OCI referrer per architecture, with artifact type `application/spdx+json` and one `application/spdx+json` layer named `sbom-<arch>.spdx.json`. Its subject is the architecture manifest, not the image index. | `oras discover --artifact-type application/spdx+json <name>@<architecture digest>`, then `oras pull <name>@<referrer digest>`. |
+| ko | The `sha256-<digest>.sbom` tag that `ko build --sbom=spdx` pushes. | `cosign download sbom <name>@<digest>`. |
+| docker | The buildx SBOM attestation in the index of each architecture. | `docker buildx imagetools inspect <name>@<digest> --format '{{ json .SBOM }}'`. |
+
+apko writes the SBOM from the packages it installs, so it lists the Go modules
+that op-melange records for Go binaries as `pkg:golang` purls. List the
+architecture digests of an apko image with
+`crane manifest <name>@<digest> | jq -r '.manifests[].digest'`.
 
 ## Legacy catalogs
 
@@ -902,10 +915,14 @@ prefix.
 
 `actions/smoke-test/smoke-test.test.sh` runs the smoke action against a fake
 `docker` to check commands, tests, exit codes, and output assertions, and
-`actions/promote-image/promote.test.sh` checks the copy and digest
-verification against a fake `crane`. The self-test workflow builds a docker,
-an apko, and a ko fixture into a staging registry, smoke tests the staged
-digest, promotes it to a second local registry, and smoke tests the copy.
+`actions/promote-image/promote.test.sh` checks the copy, the digest
+verification, the referrer copy, and the skip of an SBOM referrer that the
+registry already has against a fake `crane`. The self-test
+workflow builds a docker, an apko, and a ko fixture into a staging registry,
+smoke tests the staged digest, promotes it to a second local registry, and
+smoke tests the copy. For the apko fixture it also runs
+`actions/promote-image/check-sbom-referrers.sh`, which fails unless every
+platform manifest in the second registry has an SPDX SBOM referrer.
 `actions/plan-images/published-output.test.sh` checks the `published` output
 built from the plan and the published digests.
 `actions/revision-tag/revision-tag.test.sh` checks the revision tag decisions
@@ -913,7 +930,9 @@ against a fake `crane`, and the self-test workflow runs the same script against
 a local registry. The self-test workflow also
 builds the melange fixtures and their apko image twice with `reproducible`, in
 two jobs on two different commits, and fails unless both give the same package
-sha256 values and the same image digest.
+sha256 values and the same image digest. Each of those jobs promotes its
+image to a second local registry and fails unless the SBOM referrer there
+lists a `pkg:golang/stdlib` purl.
 `actions/plan-images/plan-images.test.sh` covers normalization, validation,
 tag templates, shared repositories, tag and runner selection, legacy merging, hooks, notices, and change detection.
 `scripts/lint-untrusted-permissions.test.sh` runs the lint against the real

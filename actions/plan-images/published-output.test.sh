@@ -6,10 +6,11 @@ WORK="$(mktemp -d)"
 yq -r '.jobs.published.steps[] | select(.id == "list") | .run' "$ROOT/.github/workflows/build-images.yaml" > "$WORK/list.sh"
 [ -s "$WORK/list.sh" ] || { echo "FAIL: no list step in the published job" >&2; exit 1; }
 
-image_sbom_artifact="$(yq -r '.jobs.publish.steps[] | select(.name == "Upload image SBOM") | .with.name' "$ROOT/.github/workflows/build-images.yaml")"
-manifest_sbom_artifact="$(yq -r '.jobs["publish-manifest"].steps[] | select(.name == "Upload manifest SBOM") | .with.name' "$ROOT/.github/workflows/build-images.yaml")"
-[ "$image_sbom_artifact" = 'sbom-${{ matrix.id }}-attempt-${{ github.run_attempt }}' ] || { echo "FAIL: unexpected image SBOM artifact name: $image_sbom_artifact" >&2; exit 1; }
-[ "$manifest_sbom_artifact" = 'sbom-${{ matrix.id }}-attempt-${{ github.run_attempt }}' ] || { echo "FAIL: unexpected manifest SBOM artifact name: $manifest_sbom_artifact" >&2; exit 1; }
+if grep -q -E 'anchore/sbom-action|write-sbom-metadata|sbom_artifact' "$ROOT/.github/workflows/build-images.yaml"; then
+  echo "FAIL: build-images still generates or uploads an SBOM workflow artifact" >&2
+  exit 1
+fi
+grep -q -F -- '--attach-sbom' "$ROOT/actions/publish-image/action.yml" || { echo "FAIL: apko publish does not attach the SBOM to the image" >&2; exit 1; }
 if grep -q 'sbom-path:' "$ROOT/.github/workflows/build-images.yaml"; then
   echo "FAIL: an image SBOM attestation step remains" >&2
   exit 1
@@ -41,18 +42,18 @@ MANIFEST='[{"id": "plain-docker", "image": "plain", "registry": "r.invalid/image
 run_list() {
   local name="$1" dir="$2"
   : > "$WORK/$name.out"
-  env PUBLISH_MATRIX="$PUBLISH" MANIFEST_MATRIX="$MANIFEST" FINAL_DIR="$dir" RUN_ATTEMPT=1 GITHUB_OUTPUT="$WORK/$name.out" \
+  env PUBLISH_MATRIX="$PUBLISH" MANIFEST_MATRIX="$MANIFEST" FINAL_DIR="$dir" GITHUB_OUTPUT="$WORK/$name.out" \
     bash "$WORK/list.sh" > "$WORK/$name.log" 2>&1
 }
 
 run_list full "$WORK/final" || fail "list failed: $(cat "$WORK/full.log")"
 images="$(sed -n 's/^images=//p' "$WORK/full.out")"
 [ "$(jq -r 'map(.id) | join(",")' <<< "$images")" = "geth-v1-17-apko,plain-docker,tool-ko" ] || fail "unexpected ids: $images"
-[ "$(jq -r '.[0] | "\(.image) \(.name) \(.ref) \(.digest) \(.sbom_artifact)"' <<< "$images")" = "geth-v1-17 r.invalid/images/group/geth r.invalid/images/group/geth:v1.17-20261127-0123456789ab $D1 sbom-geth-v1-17-apko-attempt-1" ] \
+[ "$(jq -r '.[0] | "\(.image) \(.name) \(.ref) \(.digest)"' <<< "$images")" = "geth-v1-17 r.invalid/images/group/geth r.invalid/images/group/geth:v1.17-20261127-0123456789ab $D1" ] \
   || fail "unexpected entry: $images"
 [ "$(jq -r '.[1].digest' <<< "$images")" = "$D2" ] || fail "manifest digest missing: $images"
-[ "$(jq -r '.[1].sbom_artifact' <<< "$images")" = "sbom-plain-docker-attempt-1" ] || fail "manifest SBOM artifact missing: $images"
-[ "$(jq -r '.[2].sbom_artifact' <<< "$images")" = "sbom-tool-ko-attempt-1" ] || fail "ko SBOM artifact missing: $images"
+[ "$(jq -r '.[2].digest' <<< "$images")" = "$D3" ] || fail "ko digest missing: $images"
+[ "$(jq -c 'map(keys) | unique' <<< "$images")" = '[["digest","id","image","name","ref"]]' ] || fail "unexpected entry keys: $images"
 grep -q -F "r.invalid/images/tool:abc@$D3" "$WORK/full.log" || fail "log does not list the published reference"
 
 run_list none "$WORK/missing" || fail "list failed without digests"

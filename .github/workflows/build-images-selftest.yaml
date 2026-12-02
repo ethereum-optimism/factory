@@ -142,6 +142,21 @@ jobs:
           pull: true
           tests: ${{ matrix.tests }}
 
+      - name: Check the SBOM referrers in the destination registry
+        if: matrix.kind == 'apko'
+        env:
+          IMAGE: ${{ steps.dest.outputs.address }}/${{ matrix.repository }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SBOM_REFERRERS: ${{ steps.build.outputs.sbom_referrers }}
+        run: |
+          set -euo pipefail
+          bash actions/promote-image/check-sbom-referrers.sh
+          recorded="$(jq -r '.[].sbom_manifest_digest' "$SBOM_REFERRERS")"
+          while IFS= read -r referrer; do
+            crane manifest "${IMAGE}@${referrer}" > /dev/null
+            echo "recorded SBOM referrer ${referrer} is in the destination registry"
+          done <<< "$recorded"
+
   revision-tags:
     name: revision tags in a local registry
     runs-on: ubuntu-24.04
@@ -446,6 +461,29 @@ jobs:
             exit 1
           fi
           cat "$out"
+
+      - name: Start destination registry
+        id: dest_registry
+        uses: ./.factory/actions/local-registry
+
+      - name: Copy the tested digest to the destination registry
+        env:
+          KIND: apko
+          SOURCE: ${{ steps.stage_registry.outputs.address }}/selftest/reproducible
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          DEST: ${{ steps.dest_registry.outputs.address }}/selftest/reproducible
+          SHA_TAG: selftest
+          REF_TAG: selftest
+          LEG_ID: reproducible-promote
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: bash actions/promote-image/promote.sh
+
+      - name: Check the SBOM referrers list the Go standard library
+        env:
+          IMAGE: ${{ steps.dest_registry.outputs.address }}/selftest/reproducible
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          EXPECTED_PURL: pkg:golang/stdlib@
+        run: bash actions/promote-image/check-sbom-referrers.sh
 
       - name: Upload digests
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

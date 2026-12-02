@@ -1,7 +1,8 @@
 name: 'Publish image'
 description: >
   Build one image and print its digest. Four kinds: apko publishes a
-  multi-architecture image with apko publish inside the pinned Wolfi SDK image;
+  multi-architecture image with apko publish inside the pinned Wolfi SDK image
+  and attaches an SPDX SBOM to each architecture manifest as an OCI referrer;
   ko publishes a multi-architecture image with ko build for every architecture
   in one invocation; docker-arch builds one architecture natively and pushes it
   by digest. These three push to the local staging registry in stage_registry,
@@ -127,6 +128,9 @@ outputs:
   digest:
     description: 'Digest of the published image or manifest list, sha256:...'
     value: ${{ steps.digest.outputs.digest }}
+  sbom_referrers:
+    description: 'apko kind only: path to sbom-referrers.json, a JSON array with one {arch, subject_digest, sbom_digest, sbom_manifest_digest, media_type} entry for each SPDX SBOM that apko attached to an architecture manifest in the staging registry. Empty for the other kinds.'
+    value: ${{ steps.apko.outputs.sbom_referrers }}
 
 runs:
   using: composite
@@ -192,6 +196,7 @@ runs:
         config_dir="$(cd "$(dirname "$config_path")" && pwd)"
         config_file="$(basename "$config_path")"
         out_dir="$(mktemp -d "${APKO_BUILD_ROOT}/apko-publish.XXXXXX")"
+        mkdir "${out_dir}/sbom"
 
         source "${GITHUB_ACTION_PATH}/apko-mounts.sh"
         apko_container_layout "$config_dir" "$out_dir"
@@ -235,6 +240,8 @@ runs:
         /usr/bin/apko publish \
           "${mode_args[@]}" \
           --arch "$APKO_ARCHS" \
+          --attach-sbom \
+          --sbom-path "$APKO_OUT_DIR/sbom" \
           "${repos[@]+"${repos[@]}"}" \
           "$APKO_CONFIG_PATH" "$APKO_TAG" | tee "$APKO_OUT_DIR/publish.digest"
         APKO_EOF
@@ -256,6 +263,14 @@ runs:
 
         ref="$(tail -n 1 "${out_dir}/publish.digest")"
         echo "digest=${ref##*@}" >> "$GITHUB_OUTPUT"
+
+        sbom_referrers="${out_dir}/sbom/sbom-referrers.json"
+        if ! jq -e 'type == "array" and length > 0 and all(.[]; (.subject_digest | type) == "string" and (.sbom_manifest_digest | type) == "string")' "$sbom_referrers" > /dev/null; then
+          echo "::error::apko did not record the SBOM referrers it attached in ${sbom_referrers}" >&2
+          exit 1
+        fi
+        jq -r '.[] | "attached SBOM \(.sbom_manifest_digest) to \(.arch) manifest \(.subject_digest)"' "$sbom_referrers"
+        echo "sbom_referrers=${sbom_referrers}" >> "$GITHUB_OUTPUT"
 
     - name: Publish with ko
       id: ko
