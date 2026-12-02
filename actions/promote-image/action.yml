@@ -1,7 +1,8 @@
 name: 'Promote image'
 description: >
   Copy a smoke-tested image from the local staging registry to the real
-  registry by digest, tag it, copy its sha256-* attachment tags, and verify that
+  registry by digest, tag it, copy its sha256-* attachment tags and the OCI
+  referrers of the image and of each of its platform manifests, and verify that
   every published reference resolves to the tested digest. docker-arch legs are
   copied by digest only, for the manifest job to tag. Writes the digest to
   RUNNER_TEMP/<id>.txt. The calling job must authenticate to Google Cloud first.

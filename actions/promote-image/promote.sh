@@ -46,7 +46,7 @@ while IFS= read -r attachment; do
   [ -n "$attachment" ] || continue
   crane copy "${SOURCE}:${attachment}" "${DEST}:${attachment}"
   echo "copied attachment ${attachment}"
-done < <(crane ls "$SOURCE" | grep -E '^sha256-[0-9a-f]{64}(\.[a-z]+)?$' || true)
+done < <(crane ls "$SOURCE" | grep -E '^sha256-[0-9a-f]{64}\.[a-z]+$' || true)
 
 published="$(manifest_digest "${DEST}@${DIGEST}")"
 if [ "$published" != "$DIGEST" ]; then
@@ -60,6 +60,30 @@ for tag in "${tags[@]+"${tags[@]}"}"; do
     exit 1
   fi
 done
+
+platforms="$(crane manifest "${SOURCE}@${DIGEST}" | jq -r '.manifests[]?.digest')"
+while IFS= read -r subject; do
+  [ -n "$subject" ] || continue
+  referrers="$(bash "$(dirname "${BASH_SOURCE[0]}")/referrers.sh" "$SOURCE" "$subject")"
+  sboms=0
+  while IFS= read -r referrer; do
+    [ -n "$referrer" ] || continue
+    crane copy "${SOURCE}@${referrer}" "${DEST}@${referrer}"
+    copied="$(crane manifest "${DEST}@${referrer}")"
+    if [ "$(jq -r '.subject.digest // empty' <<< "$copied")" != "$subject" ]; then
+      echo "::error::${DEST}@${referrer} does not refer to ${subject}" >&2
+      exit 1
+    fi
+    if [ "$(jq -r '.artifactType // empty' <<< "$copied")" = "application/spdx+json" ]; then
+      sboms=$((sboms + 1))
+    fi
+    echo "copied referrer ${referrer} of ${subject}"
+  done <<< "$referrers"
+  if [ "$KIND" = "apko" ] && [ "$sboms" -eq 0 ] && { [ "$subject" != "$DIGEST" ] || [ -z "$platforms" ]; }; then
+    echo "::error::${SOURCE}@${subject} has no application/spdx+json referrer" >&2
+    exit 1
+  fi
+done <<< "${DIGEST}"$'\n'"${platforms}"
 
 printf '%s\n' "$DIGEST" > "${RUNNER_TEMP_DIR}/${LEG_ID}.txt"
 echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"

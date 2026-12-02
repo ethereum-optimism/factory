@@ -53,6 +53,16 @@ esac
 FAKE
 chmod +x "$WORK/bin/crane"
 
+cat > "$WORK/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+url="${*: -1}"
+file="$STORE/api-$(printf '%s' "${url##*/referrers/}" | tr '/:@' '___')"
+[ -f "$file" ] || exit 22
+cat "$file"
+FAKE
+chmod +x "$WORK/bin/curl"
+
 fail() {
   echo "FAIL: $*" >&2
   exit 1
@@ -61,12 +71,27 @@ fail() {
 key() { printf '%s' "$1" | tr '/:@' '___'; }
 SRC=localhost:5000/group/app
 DEST=registry.example.invalid/images/group/app
-printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}' > "$WORK/index.json"
-DIGEST="sha256:$(PATH="$WORK/bin:$PATH" sha256sum < "$WORK/index.json" | awk '{print $1}')"
+digest_of() { printf 'sha256:%s' "$(PATH="$WORK/bin:$PATH" sha256sum < "$1" | awk '{print $1}')"; }
+referrer_index() {
+  jq -c -n --arg digest "$1" --arg type "$2" \
+    '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: [{mediaType: "application/vnd.oci.image.manifest.v1+json", digest: $digest, size: 1, artifactType: $type}]}'
+}
+printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}' > "$WORK/platform.json"
+PLATFORM="$(digest_of "$WORK/platform.json")"
+cp "$WORK/platform.json" "$STORE/$(key "$SRC@$PLATFORM")"
+jq -c -n --arg digest "$PLATFORM" \
+  '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: [{mediaType: "application/vnd.oci.image.manifest.v1+json", digest: $digest, size: 1, platform: {architecture: "amd64", os: "linux"}}]}' > "$WORK/index.json"
+DIGEST="$(digest_of "$WORK/index.json")"
 cp "$WORK/index.json" "$STORE/$(key "$SRC@$DIGEST")"
+jq -c -n --arg digest "$PLATFORM" \
+  '{schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", artifactType: "application/spdx+json", subject: {mediaType: "application/vnd.oci.image.manifest.v1+json", digest: $digest, size: 1}, layers: [{mediaType: "application/spdx+json", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000", size: 1}]}' > "$WORK/sbom.json"
+SBOM="$(digest_of "$WORK/sbom.json")"
+cp "$WORK/sbom.json" "$STORE/$(key "$SRC@$SBOM")"
+FALLBACK="sha256-${PLATFORM#sha256:}"
+referrer_index "$SBOM" application/spdx+json > "$STORE/$(key "$SRC:$FALLBACK")"
 ATTACH="sha256-${DIGEST#sha256:}.sbom"
 cp "$WORK/index.json" "$STORE/$(key "$SRC:$ATTACH")"
-printf '%s\nlatest-local\n' "$ATTACH" > "$STORE/ls-$(key "$SRC")"
+printf '%s\n%s\nlatest-local\n' "$ATTACH" "$FALLBACK" > "$STORE/ls-$(key "$SRC")"
 
 promote() {
   local name="$1"
@@ -84,10 +109,38 @@ done
 grep -q -x -F "digest=$DIGEST" "$WORK/tagged.out" || fail "promote did not output the digest"
 [ "$(cat "$WORK/tagged.txt")" = "$DIGEST" ] || fail "promote did not write the digest file"
 grep -q -x -F "$DEST:latest-local" "$STORE/log" && fail "promote copied a tag that is not an attachment"
+grep -q -x -F "$DEST:$FALLBACK" "$STORE/log" && fail "promote copied the bare referrers fallback tag"
+grep -q -x -F "$DEST@$SBOM" "$STORE/log" || fail "SBOM referrer of the platform manifest was not copied by digest"
+grep -q -F "copied referrer $SBOM of $PLATFORM" "$WORK/tagged.log" || fail "promote did not report the copied referrer"
 
 : > "$STORE/log"
 promote by_digest KIND=docker-arch DIGEST="$DIGEST" || fail "docker-arch promote failed: $(cat "$WORK/by_digest.log")"
 grep -q -x -F "$DEST@$DIGEST" "$STORE/log" || fail "docker-arch leg was not copied by digest"
+grep -q -x -F "$DEST@$SBOM" "$STORE/log" || fail "docker-arch leg referrer was not copied by digest"
+
+mv "$STORE/$(key "$SRC:$FALLBACK")" "$STORE/api-$(key "$PLATFORM")"
+printf '%s\n' "$ATTACH" > "$STORE/ls-$(key "$SRC")"
+: > "$STORE/log"
+promote api KIND=apko DIGEST="$DIGEST" SHA_TAG=abc REF_TAG=main || fail "promote with the referrers API failed: $(cat "$WORK/api.log")"
+grep -q -x -F "$DEST@$SBOM" "$STORE/log" || fail "referrer listed by the referrers API was not copied"
+
+jq -c '.subject.digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"' "$WORK/sbom.json" > "$WORK/stray.json"
+STRAY="$(digest_of "$WORK/stray.json")"
+cp "$WORK/stray.json" "$STORE/$(key "$SRC@$STRAY")"
+referrer_index "$STRAY" application/spdx+json > "$STORE/api-$(key "$PLATFORM")"
+if promote wrong_subject KIND=apko DIGEST="$DIGEST" SHA_TAG=abc REF_TAG=main; then
+  fail "promote accepted a referrer with another subject"
+fi
+grep -q 'does not refer to' "$WORK/wrong_subject.log" || fail "missing referrer subject error"
+
+rm "$STORE/api-$(key "$PLATFORM")"
+if promote no_sbom KIND=apko DIGEST="$DIGEST" SHA_TAG=abc REF_TAG=main; then
+  fail "promote accepted an apko platform manifest without an SBOM referrer"
+fi
+grep -q 'has no application/spdx+json referrer' "$WORK/no_sbom.log" || fail "missing SBOM referrer error"
+promote no_sbom_ko KIND=ko DIGEST="$DIGEST" SHA_TAG=abc REF_TAG=main || fail "ko promote needs no referrer: $(cat "$WORK/no_sbom_ko.log")"
+referrer_index "$SBOM" application/spdx+json > "$STORE/$(key "$SRC:$FALLBACK")"
+printf '%s\n%s\n' "$ATTACH" "$FALLBACK" > "$STORE/ls-$(key "$SRC")"
 
 if promote corrupt KIND=apko DIGEST="$DIGEST" SHA_TAG=abc REF_TAG=main CORRUPT_COPY=1; then
   fail "promote accepted a published manifest that differs from the tested digest"
