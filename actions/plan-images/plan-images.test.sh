@@ -1833,6 +1833,42 @@ reject_versioned bad_repository '.images.plain.repository = "Group/Plain"' 'repo
 reject_versioned bad_version '.images.plain.version = "v1/2"' 'version may only contain'
 expect_plan_error bad_build_date "$versioned" 'BUILD_DATE must be YYYYMMDD' TRUSTED=true BUILD_DATE=2026-11-27
 
+# --- reproducible -------------------------------------------------------------
+
+run_plan repro_default "$v2" TRUSTED=true
+assert_json "$(matrix packages_matrix)" '[.[] | has("reproducible")] | any' 'false'
+assert_json "$(matrix publish_matrix)" '[.[] | has("reproducible")] | any' 'false'
+
+repro_cat() {
+  jq "$2" "$v2" > "$TEST_DIR/$1.json"
+  echo "$TEST_DIR/$1.json"
+}
+repro_extra='.packages.extra = {"config": "melange/extra.yaml", "archs": ["x86_64"]}
+  | .images.tool = {"builders": {"apko": {"config": "apko/tool.yaml"}}}'
+
+run_plan repro_top "$(repro_cat repro_top "$repro_extra | .reproducible = true")" TRUSTED=true
+assert_json "$(matrix packages_matrix)" '[.[] | "\(.package)=\(.reproducible)"] | sort | join(",")' 'extra=true,stack=true'
+assert_json "$(matrix publish_matrix)" '[.[] | "\(.id)=\(.reproducible)"] | sort | join(",")' \
+  'gadget-apko-dev=true,gadget-apko=true,tool-apko=true,widget-docker-amd64=null,widget-docker-arm64=null'
+
+run_plan repro_override "$(repro_cat repro_override "$repro_extra | .reproducible = true | .packages.extra.reproducible = false | .images.tool.reproducible = false")" TRUSTED=true
+assert_json "$(matrix packages_matrix)" '[.[] | "\(.package)=\(.reproducible)"] | sort | join(",")' 'extra=null,stack=true'
+assert_json "$(matrix publish_matrix)" '[.[] | select(.builder == "apko") | "\(.id)=\(.reproducible)"] | sort | join(",")' \
+  'gadget-apko-dev=true,gadget-apko=true,tool-apko=null'
+
+run_plan repro_entry "$(repro_cat repro_entry "$repro_extra | .packages.extra.reproducible = true | .images.tool.reproducible = true")" TRUSTED=true
+assert_json "$(matrix packages_matrix)" '[.[] | "\(.package)=\(.reproducible)"] | sort | join(",")' 'extra=true,stack=null'
+assert_json "$(matrix publish_matrix)" '[.[] | select(.builder == "apko") | "\(.id)=\(.reproducible)"] | sort | join(",")' \
+  'gadget-apko-dev=null,gadget-apko=null,tool-apko=true'
+
+run_plan repro_untrusted "$(repro_cat repro_untrusted "$repro_extra | .reproducible = true")" GITHUB_EVENT_NAME=workflow_dispatch TRUSTED=false
+assert_json "$(matrix packages_matrix)" '[.[] | "\(.package)=\(.reproducible)"] | sort | join(",")' 'extra=true,stack=true'
+assert_json "$(matrix build_matrix)" '[.[] | has("reproducible")] | any' 'false'
+
+expect_plan_error repro_top_type "$(repro_cat repro_top_type '.reproducible = "true"')" 'reproducible must be true or false' TRUSTED=true
+expect_plan_error repro_package_type "$(repro_cat repro_package_type '.packages.stack.reproducible = 1')" 'packages.stack.reproducible must be true or false' TRUSTED=true
+expect_plan_error repro_image_type "$(repro_cat repro_image_type '.images.gadget.reproducible = "yes"')" 'images.gadget.reproducible must be true or false' TRUSTED=true
+
 # Lock files planned for fetch-apks.
 lock_dir="$TEST_DIR/locks"
 mkdir -p "$lock_dir/apko" "$lock_dir/melange"

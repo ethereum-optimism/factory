@@ -257,6 +257,7 @@ jobs:
           free_disk: ${{ matrix.free_disk }}
           env_lockfile: ${{ matrix.env_lockfile }}
           apk_cache_dir: ${{ matrix.env_lockfile != '' && format('{0}/apk-cache', runner.temp) || '' }}
+          reproducible: ${{ matrix.reproducible || 'false' }}
 
   build:
     name: build (${{ matrix.image }}, ${{ matrix.builder }})
@@ -516,6 +517,7 @@ jobs:
           lockfile: ${{ matrix.lockfile }}
           cache_dir: ${{ matrix.lockfile != '' && format('{0}/apk-cache', runner.temp) || '' }}
           package_digests_dir: ${{ matrix.lockfile != '' && matrix.needs_packages != '' && format('{0}/apk-digests', runner.temp) || '' }}
+          reproducible: ${{ matrix.reproducible || 'false' }}
           arch: ${{ matrix.arch }}
           mode: ${{ matrix.mode }}
           context: ${{ matrix.context }}
