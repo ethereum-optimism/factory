@@ -4,7 +4,8 @@ description: >
   build-images.yaml from an images catalog. Reads a version 2 catalog, or a
   legacy images.json merged with images.apko.json. On pull_request, merge_group,
   and push runs (trusted or not) only the images and packages affected by the
-  diff are planned. Schedules and dispatches plan the full catalog, or only the
+  diff are planned, unless the catalog sets full_plan_on_default_branch, which
+  plans the full catalog on trusted default branch pushes. Schedules and dispatches plan the full catalog, or only the
   target image when a dispatch names one. Release tags plan a single image. Untrusted plans are restricted to amd64 builds and
   x86_64 packages and emit no publish legs.
 

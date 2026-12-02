@@ -256,8 +256,10 @@ def norm_revision_tags($n; $r):
     ($r | keys - ["package", "suffix"]) as $unknown
     | if ($unknown | length) > 0 then error("image \($n): revision_tags: unknown field \($unknown[0])") else . end
     | {package: ($r.package // ""), suffix: ($r.suffix // "")}
-    | if (.package | type) != "string" or (.package != "" and (.package | test("^[a-zA-Z0-9][a-zA-Z0-9._+-]*$") | not))
-        then error("image \($n): revision_tags.package must be an APK package name") else . end
+    | if (.package | type) != "string" or (.package != "" and ((.package | split("{stream}") | join("0")) | test("^[a-zA-Z0-9][a-zA-Z0-9._+-]*$") | not))
+        then error("image \($n): revision_tags.package must be an APK package name, with at most one {stream} placeholder") else . end
+    | if ((.package | split("{stream}") | length) > 2)
+        then error("image \($n): revision_tags.package takes at most one {stream} placeholder") else . end
     | if (.suffix | type) != "string" or (.suffix | test("^[a-zA-Z0-9.-]*$") | not)
         then error("image \($n): revision_tags.suffix may only contain letters, digits, dot, dash") else . end
   end;
@@ -419,6 +421,8 @@ def normalize_v2:
       registry: ($c.registry // ""),
       tag_prefix: ($c.tag_prefix // ""),
       default_branch_tags: $top_tags,
+      full_plan_on_default_branch: (if $c | has("full_plan_on_default_branch")
+        then ($c.full_plan_on_default_branch | bool_flag("full_plan_on_default_branch")) else false end),
       release: ({
           tag_regex: "^([^/]+)/(v.+)$",
           service_match: 1,
@@ -1064,18 +1068,26 @@ plan_revision_tags() {
     fi
     result=$(jq -r --arg pkg "$package" --arg archs "$archs" '
       ($archs | split(",") | map(if . == "amd64" then "x86_64" elif . == "arm64" then "aarch64" else . end)) as $want
-      | [.contents.packages // [] | .[] | select(.name == $pkg) | select(.architecture as $a | $want | index($a))] as $hits
+      | ($pkg | split("{stream}")) as $parts
+      | (if ($parts | length) == 1 then null
+         else "^" + ($parts | map(gsub("(?<c>[.+])"; "\\" + .c)) | join("[0-9]+(\\.[0-9]+)*")) + "$" end) as $re
+      | [.contents.packages // [] | .[] | select(.architecture as $a | $want | index($a))
+          | select(.name as $name | if $re == null then $name == $pkg else ($name | type) == "string" and ($name | test($re)) end)] as $hits
+      | ($hits | map(.name) | unique) as $names
       | if ($hits | length) == 0 then "error\tno entry for package \($pkg)"
-        elif ($hits | group_by(.architecture) | any(length > 1)) then "error\tseveral entries for package \($pkg)"
+        elif ($names | length) > 1 then "error\tseveral packages match \($pkg): \($names | join(", "))"
+        elif ($hits | group_by(.architecture) | any(length > 1)) then "error\tseveral entries for package \($names[0])"
         else ($hits | map((.version // "") | sub("-r[0-9]+$"; "")) | unique) as $versions
-          | if ($versions | length) > 1 then "error\tpackage \($pkg) has different versions across architectures: \($versions | join(", "))"
-            else "ok\t\($versions[0])" end
+          | if ($versions | length) > 1 then "error\tpackage \($names[0]) has different versions across architectures: \($versions | join(", "))"
+            else "ok\t\($versions[0])\t\($names[0])" end
         end' "$lockfile" 2>/dev/null || printf 'error\tnot valid JSON')
     if [[ "$result" != ok$'\t'* ]]; then
       failures+=("image $image: lock file $lockfile: ${result#*$'\t'}")
       continue
     fi
-    version="${result#*$'\t'}"
+    result="${result#*$'\t'}"
+    version="${result%%$'\t'*}"
+    package="${result#*$'\t'}"
     if [[ ! "${version}-r0${suffix}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,117}$ ]]; then
       failures+=("image $image: version '$version' of package $package does not give a valid tag")
       continue
@@ -1166,6 +1178,10 @@ main() {
     plan_release
   elif [[ -n "$TARGET" ]]; then
     plan_target
+  elif [[ "$EVENT_NAME" == "push" && "$TRUSTED" == "true" && "$REF_TYPE" == "branch" ]] \
+       && jq -e '.full_plan_on_default_branch' "$MODEL" >/dev/null; then
+    echo "Default branch push with full_plan_on_default_branch: planning the full catalog"
+    load_all
   elif [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "push" || "$EVENT_NAME" == "merge_group" ]]; then
     load_all
     if compute_changed_files; then

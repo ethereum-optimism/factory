@@ -40,6 +40,10 @@
       "type": "boolean",
       "description": "Builds melange packages and apko images without the commit, the commit date and a per-run signing key, so the same inputs produce the same package files and image digest. Meant for catalogs that repackage upstream sources. Packages are built unsigned with a constant melange commit and constant GIT_COMMIT and GIT_DATE, and apko images are published without the org.opencontainers.image.revision and org.opencontainers.image.source annotations of the checkout. Docker builders are not affected. Defaults to false. A package or an image can override it with its own reproducible."
     },
+    "full_plan_on_default_branch": {
+      "type": "boolean",
+      "description": "Plans every image and package on every trusted push to the default branch, instead of only those the push changed. A later push then rebuilds and publishes whatever an earlier run that failed, was cancelled, or was superseded left behind. Pull requests, merge groups, pushes to other branches, release tags and dispatches with a target are planned as before. Meant for catalogs that set reproducible, where rebuilding unchanged inputs gives the same digest. Defaults to false."
+    },
     "release": {
       "type": "object",
       "additionalProperties": false,
@@ -304,12 +308,12 @@
         "revision_tags": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Opts the apko variants of this image in to revision tags. After the smoke tests pass, a trusted run on the tip of the default branch tags each published variant <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder with a lockfile on every config.",
+          "description": "Opts the apko variants of this image in to revision tags. A trusted run on the tip of the default branch tags each published variant whose smoke tests passed <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder with a lockfile on every config.",
           "properties": {
             "package": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._+-]*$",
-              "description": "APK package whose locked version names the tags. Defaults to package.name of the melange config when needs_packages names exactly one package. Required otherwise."
+              "pattern": "^(?!.*\\{stream\\}.*\\{stream\\})([a-zA-Z0-9]|\\{stream\\})([a-zA-Z0-9._+-]|\\{stream\\})*$",
+              "description": "APK package whose locked version names the tags. Defaults to package.name of the melange config when needs_packages names exactly one package. Required otherwise. May contain one {stream} placeholder, which stands for a dotted number such as 3 or 3.6, for packages that carry a version stream in their name. Exactly one package name in the lock file must match."
             },
             "suffix": {
               "type": "string",
