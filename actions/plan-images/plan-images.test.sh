@@ -2105,4 +2105,175 @@ reject_smoke smoke_args_type '{"args": "x y"}' 'args must be an array of strings
 reject_smoke smoke_unknown '{"args": ["x"], "docker_args": "--rm"}' 'do not take docker_args'
 reject_smoke smoke_output_type '{"args": ["x"], "expected_output": 1}' 'must be strings'
 
+# --- revision tags --------------------------------------------------------------
+
+rev_dir="$TEST_DIR/revisions"
+mkdir -p "$rev_dir/apko" "$rev_dir/melange"
+pushd "$rev_dir" >/dev/null
+for cfg in apko/geth.yaml apko/curl.yaml apko/curl-dev.yaml apko/plain.yaml; do
+  printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > "$cfg"
+done
+printf 'package:\n  name: op-geth\n  version: 1.17.10_p1\n' > melange/geth-v1.17.10.yaml
+printf 'package:\n  name: extra\n' > melange/extra.yaml
+
+# rev_lock <file> <name=version@arch>...
+rev_lock() {
+  local file="$1" spec
+  shift
+  for spec in "$@"; do
+    jq -c -n --arg spec "$spec" '($spec | capture("^(?<name>[^=]+)=(?<version>[^@]+)@(?<arch>.+)$"))
+      | {name, version, architecture: .arch, url: "https://apk.example.dev/org/\(.arch)/\(.name)-\(.version).apk", sha256: ("sha256:" + ("a" * 64))}'
+  done | jq -c -s '{contents: {packages: .}}' > "$file"
+}
+rev_lock apko/geth.lock.json base=1-r0@x86_64 base=1-r0@aarch64 op-geth=1.17.10_p1-r0@x86_64 op-geth=1.17.10_p1-r0@aarch64 op-geth-doc=9.9-r0@x86_64
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64 libcurl=8.23.0-r4@x86_64
+rev_lock apko/curl-dev.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64
+rev_lock apko/plain.lock.json base=1-r0@x86_64
+
+cat > rev.json <<'JSON'
+{
+  "version": 2,
+  "registry": "registry.example.invalid/images",
+  "apk_registry": {"host": "apk.example.dev", "path_prefix": "/org/"},
+  "packages": {
+    "geth-v1.17.10": {"config": "melange/geth-v1.17.10.yaml", "archs": ["x86_64", "aarch64"]},
+    "extra": {"config": "melange/extra.yaml", "archs": ["x86_64"]}
+  },
+  "images": {
+    "geth-v1.17.10": {
+      "repository": "geth",
+      "builders": {"apko": {"config": "apko/geth.yaml", "lockfile": "apko/geth.lock.json", "needs_packages": ["geth-v1.17.10"]}},
+      "revision_tags": {}
+    },
+    "curl-v8": {
+      "repository": "curl",
+      "version": "v8",
+      "tag_template": "{version}-{sha}",
+      "ref_tag_template": "{version}",
+      "builders": {"apko": {"config": "apko/curl.yaml", "lockfile": "apko/curl.lock.json"}},
+      "revision_tags": {"package": "curl"}
+    },
+    "curl-v8-dev": {
+      "repository": "curl",
+      "version": "v8-dev",
+      "tag_template": "{version}-{sha}",
+      "ref_tag_template": "{version}",
+      "builders": {"apko": {"config": "apko/curl-dev.yaml", "lockfile": "apko/curl-dev.lock.json"}},
+      "revision_tags": {"package": "curl", "suffix": "-dev"}
+    },
+    "plain": {
+      "builders": {"apko": {"config": "apko/plain.yaml", "lockfile": "apko/plain.lock.json"}}
+    },
+    "widget": {
+      "builders": {"docker": {"dockerfile": "Dockerfile"}}
+    }
+  }
+}
+JSON
+jq '.images |= with_entries(.value |= del(.revision_tags))' rev.json > rev-none.json
+
+run_plan rev_trusted rev.json TRUSTED=true
+assert_eq "$(out_value "$OUT" has_revision_tags)" "true" "has_revision_tags"
+rev_matrix=$(matrix revision_matrix)
+assert_json "$rev_matrix" '[.[] | "\(.id)=\(.version)\(.suffix)"] | sort | join(",")' \
+  'curl-v8-apko=8.23.0,curl-v8-dev-apko=8.23.0-dev,geth-v1.17.10-apko=1.17.10_p1'
+assert_json "$rev_matrix" '.[] | select(.image == "geth-v1.17.10") | "\(.registry)|\(.repository)|\(.lockfile)|\(.package)|\(.archs)"' \
+  'registry.example.invalid/images|geth|apko/geth.lock.json|op-geth|amd64,arm64'
+assert_json "$rev_matrix" '.[] | select(.image == "curl-v8") | "\(.repository)|\(.package)|\(.suffix)"' 'curl|curl|'
+assert_json "$rev_matrix" '[.[] | keys | join(",")] | unique | join(" ")' 'archs,id,image,lockfile,package,registry,repository,suffix,version'
+assert_eq "$(jq -c -n --argjson rev "$rev_matrix" --argjson pub "$(matrix publish_matrix)" '[$rev[].id] - [$pub[].id]')" "[]" "revision ids join the publish ids"
+grep -q -F 'revision tags: geth-v1.17.10-apko package op-geth version 1.17.10_p1 (tags 1.17.10_p1-r<N> in geth)' "$TEST_DIR/rev_trusted.log" \
+  || fail "trusted plan does not print the geth version"
+grep -q -F 'revision tags: curl-v8-dev-apko package curl version 8.23.0 (tags 8.23.0-r<N>-dev in curl)' "$TEST_DIR/rev_trusted.log" \
+  || fail "trusted plan does not print the curl-dev version"
+
+run_plan rev_untrusted rev.json GITHUB_EVENT_NAME=pull_request TRUSTED=false
+assert_eq "$(out_value "$OUT" has_revision_tags)" "false" "has_revision_tags on an untrusted run"
+assert_eq "$(matrix revision_matrix)" "[]" "revision_matrix on an untrusted run"
+grep -q -F 'revision tags: curl-v8-apko package curl version 8.23.0 ' "$TEST_DIR/rev_untrusted.log" \
+  || fail "untrusted plan does not print the derived version"
+grep -q -F 'revision tags: geth-v1.17.10-apko package op-geth version 1.17.10_p1 ' "$TEST_DIR/rev_untrusted.log" \
+  || fail "untrusted plan does not print the melange version"
+
+run_plan rev_target rev.json TRUSTED=true TARGET=curl-v8
+assert_json "$(matrix revision_matrix)" '[.[].id] | join(",")' 'curl-v8-apko'
+
+for mode in true false; do
+  run_plan "rev_with_$mode" rev.json TRUSTED="$mode"
+  run_plan "rev_without_$mode" rev-none.json TRUSTED="$mode"
+  assert_eq "$(out_value "$OUT" has_revision_tags)" "false" "has_revision_tags without the field"
+  assert_eq "$(matrix revision_matrix)" "[]" "revision_matrix without the field"
+  if ! diff <(grep -v -E '^(has_revision_tags|revision_matrix)=' "$TEST_DIR/rev_with_$mode.out") \
+            <(grep -v -E '^(has_revision_tags|revision_matrix)=' "$TEST_DIR/rev_without_$mode.out") >/dev/null; then
+    fail "revision_tags changed another output (trusted=$mode)"
+  fi
+  if grep -q 'revision tags:' "$TEST_DIR/rev_without_$mode.log"; then
+    fail "a catalog without revision_tags printed a version"
+  fi
+done
+
+rev_cat() {
+  jq "$2" rev.json > "$1.json"
+  echo "$1.json"
+}
+
+run_plan rev_variants "$(rev_cat rev_variants '.images["curl-v8"].builders.apko = {"configs": [
+    {"config": "apko/curl.yaml", "lockfile": "apko/curl.lock.json"},
+    {"config": "apko/curl-dev.yaml", "tag_suffix": "-slim", "lockfile": "apko/curl-dev.lock.json"}]}
+  | .images["curl-v8"].revision_tags.suffix = "-x"')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '[.[] | select(.image == "curl-v8") | "\(.id)=\(.suffix)"] | join(",")' \
+  'curl-v8-apko=-x,curl-v8-apko-slim=-x-slim'
+
+expect_plan_error rev_collision "$(rev_cat rev_collision 'del(.images["curl-v8-dev"].revision_tags.suffix)')" \
+  'images curl-v8-apko, curl-v8-dev-apko share repository curl, version 8.23.0 and suffix "", so their revision tags would collide' TRUSTED=false
+run_plan rev_other_repository "$(rev_cat rev_other_repository 'del(.images["curl-v8-dev"].revision_tags.suffix) | .images["curl-v8-dev"].repository = "curl-dev"')" TRUSTED=true
+rev_lock apko/curl-dev.lock.json curl=8.24.0-r0@x86_64 curl=8.24.0-r0@aarch64
+run_plan rev_other_version "$(rev_cat rev_other_version 'del(.images["curl-v8-dev"].revision_tags.suffix)')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '[.[] | select(.repository == "curl") | .version] | sort | join(",")' '8.23.0,8.24.0'
+rev_lock apko/curl-dev.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64
+
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r7@aarch64
+run_plan rev_epoch_differs rev.json TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | .version' '8.23.0'
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.24.0-r0@aarch64
+expect_plan_error rev_arch_differs rev.json 'package curl has different versions across architectures: 8.23.0, 8.24.0' TRUSTED=true
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r5@x86_64
+expect_plan_error rev_several rev.json 'lock file apko/curl.lock.json: several entries for package curl' TRUSTED=true
+rev_lock apko/curl.lock.json libcurl=8.23.0-r4@x86_64 curl-dev=8.23.0-r4@x86_64
+expect_plan_error rev_zero rev.json 'lock file apko/curl.lock.json: no entry for package curl' TRUSTED=false
+rev_lock apko/curl.lock.json curl=8.23.0-r4@riscv64
+expect_plan_error rev_other_arch rev.json 'lock file apko/curl.lock.json: no entry for package curl' TRUSTED=true
+rev_lock apko/curl.lock.json curl=8.23.0-r4@aarch64
+run_plan rev_arm64_only "$(rev_cat rev_arm64_only '.images["curl-v8"].archs = ["arm64"]')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.version)|\(.archs)"' '8.23.0|arm64'
+rev_lock apko/curl.lock.json curl=8.23.0~rc1-r0@x86_64
+expect_plan_error rev_bad_version rev.json "version '8.23.0~rc1' of package curl does not give a valid tag" TRUSTED=true
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64 libcurl=8.23.0-r4@x86_64
+
+expect_plan_error rev_no_package "$(rev_cat rev_no_package '.images["curl-v8"].revision_tags = {}')" \
+  'image curl-v8: revision_tags.package is required unless the image needs exactly one package' TRUSTED=true
+expect_plan_error rev_two_packages "$(rev_cat rev_two_packages '.images["geth-v1.17.10"].builders.apko.needs_packages += ["extra"]')" \
+  'image geth-v1.17.10: revision_tags.package is required unless the image needs exactly one package' TRUSTED=true
+run_plan rev_two_packages_named "$(rev_cat rev_two_packages_named '.images["geth-v1.17.10"].builders.apko.needs_packages += ["extra"]
+  | .images["geth-v1.17.10"].revision_tags.package = "op-geth"')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "geth-v1.17.10") | .version' '1.17.10_p1'
+printf 'package:\n  version: 1\n' > melange/extra.yaml
+expect_plan_error rev_no_recipe_name "$(rev_cat rev_no_recipe_name '.images["geth-v1.17.10"].builders.apko.needs_packages = ["extra"]')" \
+  'image geth-v1.17.10: melange config melange/extra.yaml has no package.name' TRUSTED=true
+expect_plan_error rev_docker "$(rev_cat rev_docker '.images.widget.revision_tags = {"package": "curl"}')" \
+  'image widget: revision_tags needs an apko builder' TRUSTED=true
+expect_plan_error rev_no_lock "$(rev_cat rev_no_lock 'del(.images["curl-v8"].builders.apko.lockfile)')" \
+  'image curl-v8: revision_tags needs a lockfile on every apko config' TRUSTED=true
+expect_plan_error rev_unknown "$(rev_cat rev_unknown '.images["curl-v8"].revision_tags.prefix = "x"')" \
+  'image curl-v8: revision_tags: unknown field prefix' TRUSTED=true
+expect_plan_error rev_type "$(rev_cat rev_type '.images["curl-v8"].revision_tags = true')" \
+  'image curl-v8: revision_tags must be an object' TRUSTED=true
+expect_plan_error rev_bad_suffix "$(rev_cat rev_bad_suffix '.images["curl-v8"].revision_tags.suffix = "_dev"')" \
+  'revision_tags.suffix may only contain letters, digits, dot, dash' TRUSTED=true
+expect_plan_error rev_digit_suffix "$(rev_cat rev_digit_suffix '.images["curl-v8"].revision_tags.suffix = "0"')" \
+  'must not start with a digit' TRUSTED=true
+expect_plan_error rev_bad_package "$(rev_cat rev_bad_package '.images["curl-v8"].revision_tags.package = "cu rl"')" \
+  'revision_tags.package must be an APK package name' TRUSTED=true
+popd >/dev/null
+
 echo "plan-images tests passed"

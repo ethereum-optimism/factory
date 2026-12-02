@@ -301,6 +301,23 @@
           "type": "boolean",
           "description": "Overrides the top-level reproducible for the apko builder of this image."
         },
+        "revision_tags": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Opts the apko variants of this image in to revision tags. After the smoke tests pass, a trusted run on the tip of the default branch tags each published variant <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder with a lockfile on every config.",
+          "properties": {
+            "package": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._+-]*$",
+              "description": "APK package whose locked version names the tags. Defaults to package.name of the melange config when needs_packages names exactly one package. Required otherwise."
+            },
+            "suffix": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9.-]*$",
+              "description": "Appended after -r<N>, before the variant tag_suffix. Separates images that share a repository and a version. The combined suffix must not start with a digit."
+            }
+          }
+        },
         "archs": {
           "type": "array",
           "minItems": 1,

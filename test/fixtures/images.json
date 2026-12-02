@@ -76,6 +76,9 @@
         "commands": [
           "/bin/sh -c true"
         ]
+      },
+      "revision_tags": {
+        "package": "busybox"
       }
     },
     "selftest-dual": {
@@ -137,6 +140,9 @@
       "smoke": {
         "commands": [],
         "script": "test/fixtures/smoke/check-selftest-tool.sh"
+      },
+      "revision_tags": {
+        "package": "selftest-tool"
       }
     },
     "selftest-versioned-v1": {

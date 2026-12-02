@@ -140,6 +140,99 @@ jobs:
           pull: true
           tests: ${{ matrix.tests }}
 
+  revision-tags:
+    name: revision tags in a local registry
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout factory actions
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          path: .factory
+          persist-credentials: false
+
+      - name: Start registry
+        id: registry
+        uses: ./.factory/actions/local-registry
+
+      - name: Install crane
+        uses: ./.factory/actions/install-crane
+
+      - name: Push two images
+        id: images
+        env:
+          REPO: ${{ steps.registry.outputs.address }}/selftest/revision
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/revision-images.XXXXXX")"
+          for name in first second; do
+            mkdir "$work/$name"
+            echo "$name" > "$work/$name/content"
+            tar -cf "$work/$name.tar" -C "$work/$name" content
+            crane append -f "$work/$name.tar" -t "${REPO}:${name}"
+            echo "${name}=$(crane digest "${REPO}:${name}")" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Tag the same digest twice, then a new digest
+        env:
+          REGISTRY: ${{ steps.registry.outputs.address }}
+          REPOSITORY: selftest/revision
+          FIRST: ${{ steps.images.outputs.first }}
+          SECOND: ${{ steps.images.outputs.second }}
+        run: |
+          set -euo pipefail
+          repo="${REGISTRY}/${REPOSITORY}"
+          if [ "$FIRST" = "$SECOND" ]; then
+            echo "::error::the two images have the same digest" >&2
+            exit 1
+          fi
+          matrix="$(jq -c -n --arg registry "$REGISTRY" --arg repository "$REPOSITORY" \
+            '[{id: "selftest-apko", registry: $registry, repository: $repository, version: "1.2.3_p1", suffix: ""}]')"
+          tag() {
+            REVISION_MATRIX="$matrix" IMAGES="$(jq -c -n --arg digest "$1" '[{id: "selftest-apko", digest: $digest}]')" \
+              bash actions/revision-tag/revision-tag.sh
+          }
+          expect_tags() {
+            local actual
+            actual="$(crane ls "$repo" | grep -- '-r[0-9]' | sort | tr '\n' ' ')"
+            if [ "$actual" != "$1" ]; then
+              echo "::error::revision tags are '${actual}', expected '$1'" >&2
+              exit 1
+            fi
+          }
+          expect_digest() {
+            local actual
+            actual="$(crane digest "${repo}:$1")"
+            if [ "$actual" != "$2" ]; then
+              echo "::error::$1 resolves to ${actual}, expected $2" >&2
+              exit 1
+            fi
+          }
+
+          tag "$FIRST"
+          expect_tags "1.2.3_p1-r0 "
+          tag "$FIRST"
+          expect_tags "1.2.3_p1-r0 "
+          expect_digest 1.2.3_p1-r0 "$FIRST"
+          tag "$SECOND"
+          expect_tags "1.2.3_p1-r0 1.2.3_p1-r1 "
+          expect_digest 1.2.3_p1-r0 "$FIRST"
+          expect_digest 1.2.3_p1-r1 "$SECOND"
+          tag "$SECOND"
+          expect_tags "1.2.3_p1-r0 1.2.3_p1-r1 "
+
+      - name: Stop registry
+        if: always() && steps.registry.outputs.container != ''
+        env:
+          CONTAINER: ${{ steps.registry.outputs.container }}
+        run: docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
+
   apko-revision:
     name: apko index carries the built commit as revision
     runs-on: ubuntu-24.04

@@ -96,8 +96,8 @@ runs only factory code. See Lock files in the catalog reference.
 
 The planner is `actions/plan-images`. The step actions are
 `actions/build-packages`, `actions/stage-packages`, `actions/build-image`,
-`actions/smoke-test`, `actions/local-registry`, `actions/publish-image`, and
-`actions/promote-image`. Trusted runs build into a local staging registry,
+`actions/smoke-test`, `actions/local-registry`, `actions/publish-image`,
+`actions/promote-image`, and `actions/revision-tag`. Trusted runs build into a local staging registry,
 smoke test the staged digest, and only then copy that exact digest to the
 registry, verifying it after the copy. Published digests get a build
 provenance attestation. Apko and ko images and docker manifest lists also get

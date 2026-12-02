@@ -1,0 +1,84 @@
+name: 'Revision tag'
+description: >
+  Add an immutable <version>-r<N><suffix> tag to each published image that sets
+  revision_tags in the catalog. N starts at 0 for a version and goes up by one
+  when the published digest differs from the highest existing revision. An
+  existing revision tag is never moved. Nothing is tagged unless the commit is
+  the current tip of the default branch. The calling job must authenticate to
+  Google Cloud first.
+
+inputs:
+  revision_matrix:
+    description: 'JSON array from the revision_matrix output of actions/plan-images.'
+    required: true
+  images:
+    description: 'JSON array of the images this run published, with id and digest.'
+    required: true
+  repository:
+    description: 'Repository that owns the default branch, owner/name.'
+    required: true
+  default_branch:
+    description: 'Name of the default branch.'
+    required: true
+  sha:
+    description: 'Commit this run built.'
+    required: true
+  token:
+    description: 'Token that can read the default branch of repository.'
+    required: true
+
+outputs:
+  current:
+    description: '"true" when the commit is the tip of the default branch, so tags were considered.'
+    value: ${{ steps.tip.outputs.current }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compare the commit with the default branch
+      id: tip
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        DEFAULT_BRANCH: ${{ inputs.default_branch }}
+        SHA: ${{ inputs.sha }}
+      run: |
+        set -euo pipefail
+        : "${REPOSITORY:?}" "${DEFAULT_BRANCH:?}" "${SHA:?}"
+        tip="$(gh api "repos/${REPOSITORY}/git/ref/heads/${DEFAULT_BRANCH}" --jq '.object.sha')"
+        if [[ ! "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::could not read the tip of ${DEFAULT_BRANCH}: '${tip}'" >&2
+          exit 1
+        fi
+        if [ "$tip" = "$SHA" ]; then
+          echo "current=true" >> "$GITHUB_OUTPUT"
+          echo "revision-tag: ${SHA} is the tip of ${DEFAULT_BRANCH}"
+        else
+          echo "current=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::revision-tag: skipped, ${SHA} is not the tip of ${DEFAULT_BRANCH} (${tip})"
+        fi
+
+    - name: Install crane
+      if: steps.tip.outputs.current == 'true'
+      uses: ./.factory/actions/install-crane
+
+    - name: Configure Artifact Registry credential helper
+      if: steps.tip.outputs.current == 'true'
+      shell: bash
+      env:
+        REVISION_MATRIX: ${{ inputs.revision_matrix }}
+      run: |
+        set -euo pipefail
+        hosts="$(jq -r '[.[].registry | split("/")[0]] | unique | join(",")' <<< "$REVISION_MATRIX")"
+        if [ -n "$hosts" ]; then
+          gcloud auth configure-docker "$hosts" --quiet
+        fi
+
+    - name: Tag revisions
+      if: steps.tip.outputs.current == 'true'
+      shell: bash
+      env:
+        REVISION_MATRIX: ${{ inputs.revision_matrix }}
+        IMAGES: ${{ inputs.images }}
+      run: bash "${GITHUB_ACTION_PATH}/revision-tag.sh"

@@ -10,6 +10,7 @@ on:
       - actions/fork-context/**
       - actions/publish-image/**
       - actions/promote-image/**
+      - actions/revision-tag/**
       - actions/smoke-test/**
       - scripts/lint-untrusted-permissions*
       - test/fixtures/**
@@ -26,6 +27,7 @@ on:
       - actions/fork-context/**
       - actions/publish-image/**
       - actions/promote-image/**
+      - actions/revision-tag/**
       - actions/smoke-test/**
       - scripts/lint-untrusted-permissions*
       - test/fixtures/**
@@ -68,6 +70,9 @@ jobs:
 
       - name: Test promote-image digest checks
         run: actions/promote-image/promote.test.sh
+
+      - name: Test revision-tag
+        run: actions/revision-tag/revision-tag.test.sh
 
       - name: Test the published workflow output
         run: actions/plan-images/published-output.test.sh
