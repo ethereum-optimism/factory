@@ -61,26 +61,54 @@ for tag in "${tags[@]+"${tags[@]}"}"; do
   fi
 done
 
+SBOM_TYPE="application/spdx+json"
+list_referrers() {
+  bash "$(dirname "${BASH_SOURCE[0]}")/referrers.sh" "$@"
+}
+
+published_sboms() {
+  local subject="$1" listed referrer manifest
+  listed="$(list_referrers "$DEST" "$subject" "$SBOM_TYPE")"
+  while IFS= read -r referrer; do
+    [ -n "$referrer" ] || continue
+    manifest="$(crane manifest "${DEST}@${referrer}" 2> /dev/null)" || continue
+    jq -e --arg subject "$subject" --arg type "$SBOM_TYPE" \
+      '.subject.digest == $subject and .artifactType == $type' > /dev/null 2>&1 <<< "$manifest" || continue
+    printf '%s\n' "$referrer"
+  done <<< "$listed"
+}
+
 platforms="$(crane manifest "${SOURCE}@${DIGEST}" | jq -r '.manifests[]?.digest')"
 while IFS= read -r subject; do
   [ -n "$subject" ] || continue
-  referrers="$(bash "$(dirname "${BASH_SOURCE[0]}")/referrers.sh" "$SOURCE" "$subject")"
+  referrers="$(list_referrers "$SOURCE" "$subject")"
+  existing="$(published_sboms "$subject")"
   sboms=0
   while IFS= read -r referrer; do
     [ -n "$referrer" ] || continue
+    staged_referrer="$(crane manifest "${SOURCE}@${referrer}")"
+    if [ -n "$existing" ] && [ "$(jq -r '.artifactType // empty' <<< "$staged_referrer")" = "$SBOM_TYPE" ]; then
+      if [ "$(jq -r '.subject.digest // empty' <<< "$staged_referrer")" != "$subject" ]; then
+        echo "::error::${SOURCE}@${referrer} does not refer to ${subject}" >&2
+        exit 1
+      fi
+      sboms=$((sboms + 1))
+      echo "skipped referrer ${referrer} of ${subject}: ${DEST} already has SBOM referrer ${existing%%$'\n'*}"
+      continue
+    fi
     crane copy "${SOURCE}@${referrer}" "${DEST}@${referrer}"
     copied="$(crane manifest "${DEST}@${referrer}")"
     if [ "$(jq -r '.subject.digest // empty' <<< "$copied")" != "$subject" ]; then
       echo "::error::${DEST}@${referrer} does not refer to ${subject}" >&2
       exit 1
     fi
-    if [ "$(jq -r '.artifactType // empty' <<< "$copied")" = "application/spdx+json" ]; then
+    if [ "$(jq -r '.artifactType // empty' <<< "$copied")" = "$SBOM_TYPE" ]; then
       sboms=$((sboms + 1))
     fi
     echo "copied referrer ${referrer} of ${subject}"
   done <<< "$referrers"
   if [ "$KIND" = "apko" ] && [ "$sboms" -eq 0 ] && { [ "$subject" != "$DIGEST" ] || [ -z "$platforms" ]; }; then
-    echo "::error::${SOURCE}@${subject} has no application/spdx+json referrer" >&2
+    echo "::error::${SOURCE}@${subject} has no ${SBOM_TYPE} referrer" >&2
     exit 1
   fi
 done <<< "${DIGEST}"$'\n'"${platforms}"

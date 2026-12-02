@@ -21,8 +21,19 @@ is_index() {
   jq -e '(.manifests | type) == "array"' > /dev/null 2>&1 <<< "$1"
 }
 
+fetch_referrers() {
+  curl -fsS --max-time 30 -H 'Accept: application/vnd.oci.image.index.v1+json' "$@" \
+    "${scheme}://${host}/v2/${path}/referrers/${digest}" 2> /dev/null
+}
+
+registry_token() {
+  crane auth token "$repo" 2> /dev/null | jq -r '.token // .access_token // empty' 2> /dev/null
+}
+
 index='{"manifests":[]}'
-if body="$(curl -fsS --max-time 30 -H 'Accept: application/vnd.oci.image.index.v1+json' "${scheme}://${host}/v2/${path}/referrers/${digest}" 2> /dev/null)" && is_index "$body"; then
+if body="$(fetch_referrers)" && is_index "$body"; then
+  index="$body"
+elif token="$(registry_token)" && [ -n "$token" ] && body="$(fetch_referrers -H "Authorization: Bearer ${token}")" && is_index "$body"; then
   index="$body"
 elif body="$(crane manifest "${repo}:sha256-${digest#sha256:}" 2> /dev/null)" && is_index "$body"; then
   index="$body"
