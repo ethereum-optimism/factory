@@ -2274,6 +2274,113 @@ expect_plan_error rev_digit_suffix "$(rev_cat rev_digit_suffix '.images["curl-v8
   'must not start with a digit' TRUSTED=true
 expect_plan_error rev_bad_package "$(rev_cat rev_bad_package '.images["curl-v8"].revision_tags.package = "cu rl"')" \
   'revision_tags.package must be an APK package name' TRUSTED=true
+
+stream_cat() {
+  rev_cat "$1" ".images[\"curl-v8\"].revision_tags.package = \"$2\""
+}
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64 \
+  proxy-3.6=3.6.3-r2@x86_64 proxy-3.6=3.6.3-r5@aarch64 proxy-3.6-compat=3.6.3-r2@x86_64 proxy-cli-3.6=9.9.9-r0@x86_64 \
+  tool-1.37=1.37.0-r0@x86_64 tool-1.37-default=1.37.3-r1@x86_64 tool-1.37-default=1.37.3-r1@aarch64
+run_plan stream_one "$(stream_cat stream_one 'proxy-{stream}')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.package)|\(.version)"' 'proxy-3.6|3.6.3'
+grep -q -F 'revision tags: curl-v8-apko package proxy-3.6 version 3.6.3 (tags 3.6.3-r<N> in curl)' "$TEST_DIR/stream_one.log" \
+  || fail "the plan does not print the package that {stream} resolved to"
+run_plan stream_middle "$(stream_cat stream_middle 'tool-{stream}-default')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.package)|\(.version)"' 'tool-1.37-default|1.37.3'
+run_plan stream_untrusted "$(stream_cat stream_untrusted 'proxy-{stream}')" GITHUB_EVENT_NAME=pull_request TRUSTED=false
+grep -q -F 'revision tags: curl-v8-apko package proxy-3.6 version 3.6.3 ' "$TEST_DIR/stream_untrusted.log" \
+  || fail "an untrusted plan does not resolve {stream}"
+expect_plan_error stream_zero "$(stream_cat stream_zero 'absent-{stream}')" \
+  'lock file apko/curl.lock.json: no entry for package absent-{stream}' TRUSTED=true
+expect_plan_error stream_not_numeric "$(stream_cat stream_not_numeric 'proxy-{stream}-3.6')" \
+  'lock file apko/curl.lock.json: no entry for package proxy-{stream}-3.6' TRUSTED=true
+rev_lock apko/curl.lock.json libax-3=1.0-r0@x86_64 lib.x-4=2.0-r0@x86_64
+run_plan stream_literal_dot "$(stream_cat stream_literal_dot 'lib.x-{stream}')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.package)|\(.version)"' 'lib.x-4|2.0'
+rev_lock apko/curl.lock.json proxy-3.6=3.6.3-r2@x86_64 proxy-3.7=3.7.0-r0@x86_64 proxy-3.6=3.6.3-r2@aarch64
+expect_plan_error stream_two "$(stream_cat stream_two 'proxy-{stream}')" \
+  'lock file apko/curl.lock.json: several packages match proxy-{stream}: proxy-3.6, proxy-3.7' TRUSTED=true
+rev_lock apko/curl.lock.json proxy-3.6=3.6.3-r2@x86_64 proxy-3.7=3.7.0-r0@aarch64
+expect_plan_error stream_arch_names "$(stream_cat stream_arch_names 'proxy-{stream}')" \
+  'several packages match proxy-{stream}: proxy-3.6, proxy-3.7' TRUSTED=false
+rev_lock apko/curl.lock.json proxy-3.7=3.7.0-r0@x86_64 proxy-3.7=3.7.0-r1@aarch64
+run_plan stream_moved "$(stream_cat stream_moved 'proxy-{stream}')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.package)|\(.version)"' 'proxy-3.7|3.7.0'
+rev_lock apko/curl.lock.json proxy-3=3.0.1-r0@x86_64 proxy-3=3.0.1-r0@aarch64
+run_plan stream_major "$(stream_cat stream_major 'proxy-{stream}')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | .package' 'proxy-3'
+rev_lock apko/curl.lock.json proxy-3.7=3.7.0-r0@x86_64 proxy-3.7=3.7.1-r0@aarch64
+expect_plan_error stream_versions "$(stream_cat stream_versions 'proxy-{stream}')" \
+  'package proxy-3.7 has different versions across architectures: 3.7.0, 3.7.1' TRUSTED=true
+expect_plan_error stream_twice "$(stream_cat stream_twice 'proxy-{stream}-{stream}')" \
+  'revision_tags.package takes at most one {stream} placeholder' TRUSTED=true
+expect_plan_error stream_other_placeholder "$(stream_cat stream_other_placeholder 'proxy-{version}')" \
+  'revision_tags.package must be an APK package name' TRUSTED=true
+rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64 libcurl=8.23.0-r4@x86_64
 popd >/dev/null
+
+# --- full_plan_on_default_branch ------------------------------------------------------
+
+jq '.full_plan_on_default_branch = true' "$v2" > "$repo/.github/images.json"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m full-plan-flag
+full_base_sha=$(git -C "$repo" rev-parse HEAD)
+
+# full_plan_run <name> <file> <event> <ref> <trusted>
+full_plan_run() {
+  local name="$1" file="$2" event="$3" ref="$4" trusted="$5" head_sha
+  mkdir -p "$(dirname "$repo/$file")"
+  printf '\n' >> "$repo/$file"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "$name"
+  head_sha=$(git -C "$repo" rev-parse HEAD)
+  case "$event" in
+    push) printf '{"before":"%s","after":"%s"}' "$full_base_sha" "$head_sha" > "$TEST_DIR/event-full-$name.json" ;;
+    merge_group) printf '{"merge_group":{"base_sha":"%s"}}' "$full_base_sha" > "$TEST_DIR/event-full-$name.json" ;;
+    pull_request) printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}' "$full_base_sha" "$head_sha" > "$TEST_DIR/event-full-$name.json" ;;
+  esac
+  pushd "$repo" >/dev/null
+  run_plan "full-$name" .github/images.json GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
+    GITHUB_REF_NAME="${ref#refs/heads/}" GITHUB_REF_TYPE=branch GITHUB_SHA="$head_sha" \
+    GITHUB_EVENT_PATH="$TEST_DIR/event-full-$name.json" TRUSTED="$trusted"
+  popd >/dev/null
+  git -C "$repo" reset -q --hard "$full_base_sha"
+}
+
+full_plan_run push-one widget/b.txt push refs/heads/main true
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "full_plan_on_default_branch plans every image on a default branch push"
+assert_json "$(matrix packages_matrix)" '[.[].package] | join(",")' 'stack'
+assert_json "$(matrix publish_matrix)" '[.[].image] | unique | join(",")' 'gadget,widget'
+grep -q -F 'Default branch push with full_plan_on_default_branch: planning the full catalog' "$TEST_DIR/full-push-one.log" \
+  || fail "full_plan_on_default_branch: missing log line"
+
+full_plan_run push-unrelated docs/readme.md push refs/heads/main true
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "full_plan_on_default_branch plans every image when nothing matched"
+
+full_plan_run push-feature widget/b.txt push refs/heads/feature false
+assert_eq "$(out_value "$OUT" selected_images)" "widget" "full_plan_on_default_branch does not apply to a push to another branch"
+
+full_plan_run pull-request widget/b.txt pull_request refs/heads/1/merge false
+assert_eq "$(out_value "$OUT" selected_images)" "widget" "full_plan_on_default_branch does not apply to pull requests"
+
+full_plan_run merge-group gadget/b.txt merge_group refs/heads/gh-readonly-queue/main/pr-1 false
+assert_eq "$(out_value "$OUT" selected_images)" "gadget" "full_plan_on_default_branch does not apply to merge groups"
+
+pushd "$repo" >/dev/null
+run_plan full-target .github/images.json TRUSTED=true TARGET=widget
+popd >/dev/null
+assert_eq "$(out_value "$OUT" selected_images)" "widget" "full_plan_on_default_branch does not widen a dispatch target"
+
+jq '.full_plan_on_default_branch = false' "$v2" > "$repo/.github/images.json"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m full-plan-flag-off
+full_base_sha=$(git -C "$repo" rev-parse HEAD)
+full_plan_run push-off widget/b.txt push refs/heads/main true
+assert_eq "$(out_value "$OUT" selected_images)" "widget" "full_plan_on_default_branch false keeps the diff plan"
+git -C "$repo" reset -q --hard "$base_sha"
+
+full_flag_bad="$TEST_DIR/full-flag-bad.json"
+jq '.full_plan_on_default_branch = "yes"' "$v2" > "$full_flag_bad"
+expect_plan_error full_flag_type "$full_flag_bad" 'full_plan_on_default_branch must be true or false' TRUSTED=true
 
 echo "plan-images tests passed"

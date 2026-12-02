@@ -715,7 +715,7 @@ jobs:
   smoke:
     name: smoke (${{ matrix.id }})
     needs: [plan, publish, publish-manifest]
-    if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_smoke == 'true' && needs.publish.result == 'success' && (needs.publish-manifest.result == 'success' || needs.publish-manifest.result == 'skipped') }}
+    if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_smoke == 'true' && (needs.publish.result == 'success' || needs.publish.result == 'failure') && (needs.publish-manifest.result == 'success' || needs.publish-manifest.result == 'skipped') }}
     environment: release
     strategy:
       fail-fast: false
@@ -810,6 +810,25 @@ jobs:
           script: ${{ matrix.smoke_script }}
           expected_version: ${{ matrix.expected_version }}
 
+      - name: Record the passed smoke test
+        shell: bash
+        env:
+          LEG_ID: ${{ matrix.id }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          PASSED_DIR: ${{ runner.temp }}/smoke-passed
+        run: |
+          set -euo pipefail
+          mkdir -p "$PASSED_DIR"
+          printf '%s\n' "$DIGEST" > "${PASSED_DIR}/${LEG_ID}.txt"
+
+      - name: Upload the passed smoke test
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: smoke-passed-${{ matrix.id }}
+          path: ${{ runner.temp }}/smoke-passed/${{ matrix.id }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
   published:
     name: published
     needs: [plan, publish, publish-manifest]
@@ -870,7 +889,10 @@ jobs:
   revision-tags:
     name: revision-tags
     needs: [plan, publish, publish-manifest, smoke, published]
-    if: ${{ always() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_revision_tags == 'true' && needs.publish.result == 'success' && (needs.publish-manifest.result == 'success' || needs.publish-manifest.result == 'skipped') && (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') && needs.published.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.trusted == 'true' && needs.plan.outputs.has_revision_tags == 'true' && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.publish-manifest.result != 'cancelled' && needs.smoke.result != 'cancelled' && needs.published.result == 'success' }}
+    concurrency:
+      group: revision-tags-${{ github.repository }}
+      cancel-in-progress: false
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -920,11 +942,21 @@ jobs:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           create_credentials_file: true
 
+      - name: Download passed smoke tests
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 5
+        with:
+          pattern: smoke-passed-*
+          path: ${{ runner.temp }}/smoke-passed
+          merge-multiple: true
+
       - name: Tag image revisions
         uses: ./.factory/actions/revision-tag
         with:
           revision_matrix: ${{ needs.plan.outputs.revision_matrix }}
           images: ${{ needs.published.outputs.images }}
+          smoke_matrix: ${{ needs.plan.outputs.smoke_matrix }}
+          smoke_passed_dir: ${{ runner.temp }}/smoke-passed
           repository: ${{ github.repository }}
           default_branch: ${{ github.event.repository.default_branch }}
           sha: ${{ github.sha }}
