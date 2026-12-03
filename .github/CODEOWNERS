@@ -7,4 +7,3 @@
 /.github/scripts/   @ethereum-optimism/cloud-security
 /.github/CODEOWNERS @ethereum-optimism/cloud-security
 /actions/policy-bot-policy/ @ethereum-optimism/cloud-security
-/.policy.yml @ethereum-optimism/cloud-security
