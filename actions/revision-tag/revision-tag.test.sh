@@ -137,6 +137,10 @@ seed geth 1.17.10_p1-r03 "$D3"
 run_tag escape "[$(entry geth-apko geth 1.17.10_p1)]" "[$(published geth-apko "$D2")]" || fail "escape run failed: $(cat "$WORK/escape.log")"
 [ "$(tag_digest geth 1.17.10_p1-r1)" = "$D2" ] || fail "tags of other versions were counted: $(cat "$WORK/escape.log")"
 
+seed vrel v1x22x0-r5 "$D3"
+run_tag vrel_escape "[$(entry vrel-apko vrel v1.22.0)]" "[$(published vrel-apko "$D2")]" || fail "v-prefixed escape run failed: $(cat "$WORK/vrel_escape.log")"
+[ "$(tag_digest vrel v1.22.0-r0)" = "$D2" ] || fail "a v-prefixed version with dots matched other tags: $(cat "$WORK/vrel_escape.log")"
+
 for n in 0 1 2 3 4 5 6 7 8 9; do
   seed sorted "2.0-r$n" "$D3"
 done
