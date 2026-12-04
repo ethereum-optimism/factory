@@ -255,9 +255,9 @@ def norm_revision_tags($n; $r):
   else
     ($r | keys - ["package", "suffix", "version_from"]) as $unknown
     | if ($unknown | length) > 0 then error("image \($n): revision_tags: unknown field \($unknown[0])") else . end
-    | {package: ($r.package // ""), suffix: ($r.suffix // ""), version_from: ($r.version_from // "")}
-    | if (.version_from | type) != "string" or (.version_from != "" and .version_from != "release_tag")
+    | if ($r | has("version_from")) and ($r.version_from != "release_tag")
         then error("image \($n): revision_tags.version_from must be release_tag") else . end
+    | {package: ($r.package // ""), suffix: ($r.suffix // ""), version_from: ($r.version_from // "")}
     | if (.version_from != "" and .package != "")
         then error("image \($n): revision_tags.version_from and revision_tags.package cannot both be set") else . end
     | if (.package | type) != "string" or (.package != "" and ((.package | split("{stream}") | join("0")) | test("^[a-zA-Z0-9][a-zA-Z0-9._+-]*$") | not))
@@ -781,6 +781,11 @@ plan_release() {
     SELECT_PACKAGES=()
     return 0
   fi
+  if jq -e --arg n "$svc" '.images[$n].revision_tags != null' "$MODEL" >/dev/null 2>&1 \
+     && [[ "$ver" =~ -r[0-9]+($|-) ]]; then
+    echo "::error::release tag '$REF_NAME' has version '$ver', which uses the -r<N> revision namespace of $svc; release versions must not contain -r<N>" >&2
+    exit 1
+  fi
   VERSION="$ver"
   publish_template=$(jq -r '.release.publish_tag' "$MODEL")
   source_template=$(jq -r '.release.source_ref' "$MODEL")
@@ -1050,7 +1055,7 @@ JQ
 latest_release_version() {
   local id="$1" refs
   refs=$(git for-each-ref --format='%(refname)' "refs/tags/${id}/v*") || return 1
-  awk -v p="refs/tags/${id}/" 'index($0, p) == 1 { v = substr($0, length(p) + 1); if (v ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print v }' <<< "$refs" \
+  awk -v p="refs/tags/${id}/" 'index($0, p) == 1 { v = substr($0, length(p) + 1); if (v ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) print v }' <<< "$refs" \
     | sort -V | tail -n 1
 }
 
@@ -1075,12 +1080,20 @@ plan_revision_tags() {
   while IFS=$'\x1f' read -r id image repository lockfile package suffix archs needs cfg from; do
     [[ -n "$id" ]] || continue
     if [[ "$from" == release_tag ]]; then
+      if [[ "$REF_TYPE" == tag ]]; then
+        echo "::notice::revision tags: $id skipped on tag runs"
+        continue
+      fi
       if ! version=$(latest_release_version "$image"); then
         failures+=("image $image: could not list the release tags of $image")
         continue
       fi
       if [[ -z "$version" ]]; then
-        echo "revision tags: $id skipped, no stable release tag"
+        echo "::notice::revision tags: $id skipped, no stable release tag"
+        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == true ]] \
+           || [[ -z "$(git for-each-ref --count=1 refs/tags)" ]]; then
+          echo "::warning::revision tags: tags are missing from the checkout, so $id cannot find its release tags; check out with fetch-depth 0 and fetch-tags true"
+        fi
         continue
       fi
       if [[ ! "${version}-r0${suffix}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,117}$ ]]; then

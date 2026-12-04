@@ -9,7 +9,7 @@ description: >
   target image when a dispatch names one. Release tags plan a single image. Untrusted plans are restricted to amd64 builds and
   x86_64 packages and emit no publish legs.
 
-  Requires a checkout with fetch-depth 0 so the changed files can be computed.
+  Requires a checkout with fetch-depth 0 and tags (fetch-tags: true) so the changed files and the release tags can be read.
 
 inputs:
   config:
@@ -71,7 +71,7 @@ outputs:
     description: '"true" when any published apko variant sets revision_tags.'
     value: ${{ steps.plan.outputs.has_revision_tags }}
   revision_matrix:
-    description: 'JSON array of the published apko variants that set revision_tags: {id, image, registry, repository, lockfile, package, suffix, archs, version}. version is the locked version of package without the APK -r<N>. "[]" on untrusted runs.'
+    description: 'JSON array of the published apko variants that set revision_tags: {id, image, registry, repository, lockfile, package, suffix, archs, version}. version is the locked version of package, without the APK -r<N>, or the latest stable release tag version (vX.Y.Z) when version_from is release_tag. "[]" on untrusted runs.'
     value: ${{ steps.plan.outputs.revision_matrix }}
 
 runs:

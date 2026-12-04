@@ -706,16 +706,35 @@ instead of from a lock file:
 ```
 
 - `<version>` is the highest stable release tag of the image, a git tag named
-  `<image id>/vX.Y.Z` where `X.Y.Z` are numbers. `proxy/v1.22.0` and
-  `proxy/v1.9.0` give `v1.22.0`, and `proxy/v1.23.0-rc1` is ignored. The
+  `<image id>/vX.Y.Z` where each of `X`, `Y` and `Z` is a number without
+  leading zeros. `proxy/v1.22.0` and `proxy/v1.9.0` give `v1.22.0`.
+  `proxy/v1.23.0-rc1`, `proxy/v01.30.0` and `proxy/v1.22.00` are ignored. The
   version keeps its leading `v`, so the tags are `v1.22.0-r0`, and
   `v1.22.0-r0-slim` for a variant with `tag_suffix` `-slim`.
 - `package` must not be set with `version_from`. Lock files are not read for
   the version, so a variant needs no `lockfile` for it. A `lockfile` set for
   the build is still used by the build and by the apk registry rules.
-- The plan reads the tags from `origin`. An image without a stable release tag
-  is not tagged: the plan prints `revision tags: <image id> skipped, no stable
-  release tag` and does not fail.
+- The plan reads the local `refs/tags` of the plan job's checkout. The
+  reusable workflow fetches the full history and all tags. An image without a
+  stable release tag is not tagged: the plan prints a notice,
+  `revision tags: <image id> skipped, no stable release tag`, and does not
+  fail. When the checkout is shallow or has no tags, the plan also prints a
+  warning that the tags are missing from the checkout.
+- Revisions in this mode are snapshots of the default branch, built after the
+  latest stable release `X`, and tagged `X-rN`. They are not rebuilds of
+  release `X`. The binaries inside carry the build metadata of the default
+  branch build, not that of the release.
+- A run on a release tag never writes revision tags for an image that sets
+  `version_from`. The plan prints `revision tags: <image id> skipped on tag
+  runs` and emits no revision entry.
+- The tag shape is fixed to `<image id>/vX.Y.Z`. A custom `release.tag_regex`
+  or `release.service` mapping does not change which tags count as release
+  tags for `version_from`.
+- A release tag whose version contains `-r<N>` is rejected for an image that
+  sets `revision_tags`, because that part of the name belongs to the revision
+  tags. Other version suffixes such as `-rc1` are unaffected.
+- Protect `*/v*` tags with a tag ruleset. Whoever can create a release tag
+  chooses the version that the immutable revision tags are named after.
 - Everything else is the same: the `-r<N>` counter, the single writer, and the
   rule that tags run only for the tip of the default branch.
 

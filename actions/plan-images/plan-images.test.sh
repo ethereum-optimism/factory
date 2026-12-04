@@ -2325,7 +2325,7 @@ rel_dir="$TEST_DIR/release"
 mkdir -p "$rel_dir"
 git init -q "$rel_dir/work"
 git -C "$rel_dir/work" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m init
-for t in proxy/v1.9.0 proxy/v1.22.0 proxy/v1.23.0-rc1 nothing/v1.0.0-rc1 other/v9.0.0; do
+for t in proxy/v1.9.0 proxy/v1.22.0 proxy/v1.23.0-rc1 proxy/v01.30.0 proxy/v1.22.00 nothing/v1.0.0-rc1 other/v9.0.0; do
   git -C "$rel_dir/work" update-ref "refs/tags/$t" HEAD
 done
 
@@ -2378,6 +2378,29 @@ expect_plan_error rel_package rel-package.json \
 jq '.images.proxy.revision_tags.version_from = "latest"' release.json > rel-value.json
 expect_plan_error rel_value rel-value.json \
   'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = false' release.json > rel-false.json
+expect_plan_error rel_false rel-false.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = null' release.json > rel-null.json
+expect_plan_error rel_null rel-null.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = ""' release.json > rel-empty.json
+expect_plan_error rel_empty rel-empty.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+
+run_plan rel_tag_run release.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/proxy/v1.22.0 \
+  GITHUB_REF_NAME=proxy/v1.22.0 GITHUB_REF_TYPE=tag TRUSTED=true
+assert_eq "$(out_value "$OUT" has_revision_tags)" "false" "has_revision_tags on a release tag run"
+assert_eq "$(matrix revision_matrix)" "[]" "revision_matrix on a release tag run"
+grep -q -F '::notice::revision tags: proxy-apko skipped on tag runs' "$TEST_DIR/rel_tag_run.log" \
+  || fail "release tag run does not skip revision tags with a notice"
+
+git update-ref refs/tags/proxy/v1.24.0-r1 HEAD
+expect_plan_error rel_revision_namespace release.json \
+  "version 'v1.24.0-r1', which uses the -r<N> revision namespace of proxy" \
+  GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/proxy/v1.24.0-r1 GITHUB_REF_NAME=proxy/v1.24.0-r1 \
+  GITHUB_REF_TYPE=tag TRUSTED=true
+git update-ref -d refs/tags/proxy/v1.24.0-r1
 popd >/dev/null
 
 mkdir -p "$rel_dir/nogit/apko"
@@ -2385,6 +2408,27 @@ cp "$rel_dir/work/release.json" "$rel_dir/nogit/"
 touch "$rel_dir/nogit/apko/proxy.yaml" "$rel_dir/nogit/apko/proxy-slim.yaml" "$rel_dir/nogit/apko/nothing.yaml"
 pushd "$rel_dir/nogit" >/dev/null
 expect_plan_error rel_no_repo release.json 'image proxy: could not list the release tags of proxy' TRUSTED=true
+popd >/dev/null
+
+git init -q "$rel_dir/notags"
+git -C "$rel_dir/notags" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m init
+cp -r "$rel_dir/nogit/." "$rel_dir/notags/"
+pushd "$rel_dir/notags" >/dev/null
+run_plan rel_no_tags release.json TRUSTED=true
+grep -q -F '::warning::revision tags: tags are missing from the checkout' "$TEST_DIR/rel_no_tags.log" \
+  || fail "a checkout without tags does not warn"
+grep -q -F '::notice::revision tags: proxy-apko skipped, no stable release tag' "$TEST_DIR/rel_no_tags.log" \
+  || fail "a skipped release tag is not a notice"
+popd >/dev/null
+
+git clone -q --depth 1 "file://$rel_dir/work" "$rel_dir/shallow"
+cp "$rel_dir/work/release.json" "$rel_dir/shallow/"
+cp -r "$rel_dir/work/apko" "$rel_dir/shallow/"
+pushd "$rel_dir/shallow" >/dev/null
+run_plan rel_shallow release.json TRUSTED=true
+assert_eq "$(git rev-parse --is-shallow-repository)" "true" "shallow test checkout"
+grep -q -F '::warning::revision tags: tags are missing from the checkout' "$TEST_DIR/rel_shallow.log" \
+  || fail "a shallow checkout does not warn about missing tags"
 popd >/dev/null
 
 # --- full_plan_on_default_branch ------------------------------------------------------
