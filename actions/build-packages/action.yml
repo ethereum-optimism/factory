@@ -255,6 +255,18 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        # Ubuntu 26.04 ships its own profile for /usr/bin/bwrap, which strips
+        # capabilities from the sandbox. Two profiles on one path conflict and
+        # the kernel attaches neither, so retire the stock one and keep ours.
+        # Unloading fails once it is gone, as on a second run in the same job.
+        stock=/etc/apparmor.d/bwrap-userns-restrict
+        if [ -e "$stock" ]; then
+          if sudo grep -q '^bwrap ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R "$stock"
+          fi
+          sudo ln -sf "$stock" /etc/apparmor.d/disable/
+        fi
+
         sudo tee /etc/apparmor.d/local-bwrap <<"EOF"
         abi <abi/4.0>,
         include <tunables/global>
