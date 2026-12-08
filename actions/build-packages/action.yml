@@ -268,6 +268,10 @@ runs:
 
         sudo systemctl reload apparmor
         if ! bwrap --unshare-user --bind / / true ; then
+          echo "::group::AppArmor state for bwrap"
+          sudo grep bwrap /sys/kernel/security/apparmor/profiles || true
+          sudo dmesg | grep -i apparmor | tail -n 20 || true
+          echo "::endgroup::"
           echo "FATAL: failed to verify 'bwrap --unshare-user'" >&2
           exit 1
         fi
