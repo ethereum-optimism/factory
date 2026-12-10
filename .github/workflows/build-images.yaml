@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ''
+      registry:
+        description: 'Overrides the catalog registry when set.'
+        required: false
+        type: string
+        default: ''
       force_untrusted:
         description: 'Run as untrusted on every event, including default branch pushes, schedules, dispatches, and tags: build amd64 images locally, smoke test them, and publish nothing. It can only lower trust, never raise it.'
         required: false
@@ -115,6 +120,7 @@ jobs:
           config: ${{ inputs.config }}
           trusted: ${{ inputs.force_untrusted && 'false' || steps.trust.outputs.trusted }}
           target: ${{ inputs.target }}
+          registry: ${{ inputs.registry }}
 
   fetch-apks:
     name: fetch-apks

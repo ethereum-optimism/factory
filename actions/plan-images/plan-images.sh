@@ -43,6 +43,7 @@ if [[ ! "$BUILD_DATE" =~ ^[0-9]{8}$ ]]; then
   exit 1
 fi
 TARGET="${TARGET:-}"
+REGISTRY_OVERRIDE="${REGISTRY_OVERRIDE:-}"
 if [[ -z "$REF_TYPE" && -n "${GITHUB_REF:-}" ]]; then
   if [[ "$GITHUB_REF" == refs/tags/* ]]; then
     REF_TYPE="tag"
@@ -614,6 +615,10 @@ normalize_catalog() {
       exit 1
       ;;
   esac
+  if [[ -n "$REGISTRY_OVERRIDE" ]]; then
+    jq -c --arg r "$REGISTRY_OVERRIDE" '.registry = $r' "$MODEL" > "$WORK/model-registry.json"
+    mv "$WORK/model-registry.json" "$MODEL"
+  fi
 }
 
 # Run the optional pre-build hook and return its KEY=VALUE pairs as a JSON object.

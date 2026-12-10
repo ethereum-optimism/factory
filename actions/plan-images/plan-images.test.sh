@@ -2383,4 +2383,15 @@ full_flag_bad="$TEST_DIR/full-flag-bad.json"
 jq '.full_plan_on_default_branch = "yes"' "$v2" > "$full_flag_bad"
 expect_plan_error full_flag_type "$full_flag_bad" 'full_plan_on_default_branch must be true or false' TRUSTED=true
 
+# --- registry input ----------------------------------------------------------------
+
+run_plan registry_catalog "$ko_v2" GITHUB_EVENT_NAME=workflow_dispatch TRUSTED=true
+assert_json "$(matrix publish_matrix)" '.[0].registry' 'registry.example.invalid/images'
+
+run_plan registry_empty "$ko_v2" GITHUB_EVENT_NAME=workflow_dispatch TRUSTED=true REGISTRY_OVERRIDE=
+assert_json "$(matrix publish_matrix)" '.[0].registry' 'registry.example.invalid/images'
+
+run_plan registry_override "$ko_v2" GITHUB_EVENT_NAME=workflow_dispatch TRUSTED=true REGISTRY_OVERRIDE=registry.override.invalid/other
+assert_json "$(matrix publish_matrix)" '.[0].registry' 'registry.override.invalid/other'
+
 echo "plan-images tests passed"
