@@ -14,9 +14,6 @@ and validate them with service-owned integration tests.
 - `.github/workflows/integration-test.yaml` — reusable integration-test
   workflow. Runs one or more service-owned test suites against a built image,
   with optional per-suite kind clusters.
-- `.github/workflows/agent-approval-check.yaml`: reusable workflow. Reports the
-  `agent-approval-check` status: pull requests opened by agent accounts need two
-  distinct human approvals.
 - `.github/workflows/goreleaser.yaml`: reusable GoReleaser release workflow. Runs
   `goreleaser release` for a tag and attests build provenance for the checksums
   of the produced artifacts. See [GoReleaser release](#goreleaser-release).
@@ -29,9 +26,6 @@ and validate them with service-owned integration tests.
   [Installing op-apko and op-melange](#installing-op-apko-and-op-melange).
 - `actions/parse-tag`: legacy composite action retained for compatibility;
   new consumers should use `actions/plan`.
-- `actions/agent-approval-check`: dependency-free approval gate for pull
-  requests opened by agent accounts. Requires distinct write-capable human
-  approvals and publishes the `agent-approval-check` commit status.
 - `actions/release-notes` — publishes customer-facing Markdown as an OCI 1.1
   attachment to an image digest. Customers can retrieve the notes using their
   Artifact Registry access. See [publishing and downloading release notes](actions/release-notes/README.md).
