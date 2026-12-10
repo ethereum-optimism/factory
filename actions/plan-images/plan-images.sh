@@ -254,9 +254,13 @@ def norm_revision_tags($n; $r):
   if $r == null then null
   elif ($r | type) != "object" then error("image \($n): revision_tags must be an object")
   else
-    ($r | keys - ["package", "suffix"]) as $unknown
+    ($r | keys - ["package", "suffix", "version_from"]) as $unknown
     | if ($unknown | length) > 0 then error("image \($n): revision_tags: unknown field \($unknown[0])") else . end
-    | {package: ($r.package // ""), suffix: ($r.suffix // "")}
+    | if ($r | has("version_from")) and ($r.version_from != "release_tag")
+        then error("image \($n): revision_tags.version_from must be release_tag") else . end
+    | {package: ($r.package // ""), suffix: ($r.suffix // ""), version_from: ($r.version_from // "")}
+    | if (.version_from != "" and .package != "")
+        then error("image \($n): revision_tags.version_from and revision_tags.package cannot both be set") else . end
     | if (.package | type) != "string" or (.package != "" and ((.package | split("{stream}") | join("0")) | test("^[a-zA-Z0-9][a-zA-Z0-9._+-]*$") | not))
         then error("image \($n): revision_tags.package must be an APK package name, with at most one {stream} placeholder") else . end
     | if ((.package | split("{stream}") | length) > 2)
@@ -353,7 +357,7 @@ def validate_image($n; $pkgs):
   | if .revision_tags != null then
       (if .builders.apko == null
          then error("image \($n): revision_tags needs an apko builder") else . end)
-      | (if any(.builders.apko.configs[]; .lockfile == "")
+      | (if .revision_tags.version_from == "" and any(.builders.apko.configs[]; .lockfile == "")
            then error("image \($n): revision_tags needs a lockfile on every apko config") else . end)
       | (.revision_tags.suffix as $s
          | if any(.builders.apko.configs[]; ($s + .tag_suffix) | test("^[0-9]"))
@@ -782,6 +786,11 @@ plan_release() {
     SELECT_PACKAGES=()
     return 0
   fi
+  if jq -e --arg n "$svc" '.images[$n].revision_tags != null' "$MODEL" >/dev/null 2>&1 \
+     && [[ "$ver" =~ -r[0-9]+($|-) ]]; then
+    echo "::error::release tag '$REF_NAME' has version '$ver', which uses the -r<N> revision namespace of $svc; release versions must not contain -r<N>" >&2
+    exit 1
+  fi
   VERSION="$ver"
   publish_template=$(jq -r '.release.publish_tag' "$MODEL")
   source_template=$(jq -r '.release.source_ref' "$MODEL")
@@ -1046,16 +1055,60 @@ JQ
   echo "apk_registry: every repository and locked URL is under https://${host}${prefix}"
 }
 
-# Derives the version of every image that sets revision_tags from its lock
-# file, prints it, and writes the entries to $WORK/revisions.json. Fails when a
-# version cannot be derived or when two entries would share a revision tag.
+# Prints the highest stable release tag version of the image id (v<X.Y.Z>)
+# from the local refs/tags/<id>/v* tags. Prints nothing when there is none.
+latest_release_version() {
+  local id="$1" refs
+  refs=$(git for-each-ref --format='%(refname)' "refs/tags/${id}/v*") || return 1
+  awk -v p="refs/tags/${id}/" 'index($0, p) == 1 { v = substr($0, length(p) + 1); if (v ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) print v }' <<< "$refs" \
+    | sort -V | tail -n 1
+}
+
+# Appends one revision entry to $WORK/revisions.jsonl.
+emit_revision() {
+  local id="$1" image="$2" registry="$3" repository="$4" package="$5" lockfile="$6" suffix="$7" archs="$8" version="$9"
+  jq -c -n --arg id "$id" --arg image "$image" --arg registry "$registry" --arg repository "$repository" \
+    --arg lockfile "$lockfile" --arg package "$package" --arg suffix "$suffix" --arg archs "$archs" --arg version "$version" \
+    '{id: $id, image: $image, registry: $registry, repository: $repository, lockfile: $lockfile,
+      package: $package, suffix: $suffix, archs: $archs, version: $version}' >> "$WORK/revisions.jsonl"
+}
+
+# Derives the version of every image that sets revision_tags, from its lock
+# file or from its release tags when version_from is release_tag, prints it,
+# and writes the entries to $WORK/revisions.json. Fails when a version cannot
+# be derived or when two entries would share a revision tag.
 plan_revision_tags() {
-  local id image repository lockfile package suffix archs needs cfg result version line failures=()
+  local id image repository lockfile package suffix archs needs cfg from result version line failures=()
   local entries="$WORK/revisions.jsonl" registry
   registry=$(jq -r '.registry' "$MODEL")
   : > "$entries"
-  while IFS=$'\x1f' read -r id image repository lockfile package suffix archs needs cfg; do
+  while IFS=$'\x1f' read -r id image repository lockfile package suffix archs needs cfg from; do
     [[ -n "$id" ]] || continue
+    if [[ "$from" == release_tag ]]; then
+      if [[ "$REF_TYPE" == tag ]]; then
+        echo "::notice::revision tags: $id skipped on tag runs"
+        continue
+      fi
+      if ! version=$(latest_release_version "$image"); then
+        failures+=("image $image: could not list the release tags of $image")
+        continue
+      fi
+      if [[ -z "$version" ]]; then
+        echo "::notice::revision tags: $id skipped, no stable release tag"
+        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == true ]] \
+           || [[ -z "$(git for-each-ref --count=1 refs/tags)" ]]; then
+          echo "::warning::revision tags: tags are missing from the checkout, so $id cannot find its release tags; check out with fetch-depth 0 and fetch-tags true"
+        fi
+        continue
+      fi
+      if [[ ! "${version}-r0${suffix}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,117}$ ]]; then
+        failures+=("image $image: release tag version '$version' does not give a valid tag")
+        continue
+      fi
+      emit_revision "$id" "$image" "$registry" "$repository" "" "$lockfile" "$suffix" "$archs" "$version"
+      echo "revision tags: $id release tag version $version (tags ${version}-r<N>${suffix} in $repository)"
+      continue
+    fi
     if [[ -z "$package" ]]; then
       if [[ -z "$needs" || "$needs" == *,* ]]; then
         failures+=("image $image: revision_tags.package is required unless the image needs exactly one package")
@@ -1097,10 +1150,7 @@ plan_revision_tags() {
       failures+=("image $image: version '$version' of package $package does not give a valid tag")
       continue
     fi
-    jq -c -n --arg id "$id" --arg image "$image" --arg registry "$registry" --arg repository "$repository" \
-      --arg lockfile "$lockfile" --arg package "$package" --arg suffix "$suffix" --arg archs "$archs" --arg version "$version" \
-      '{id: $id, image: $image, registry: $registry, repository: $repository, lockfile: $lockfile,
-        package: $package, suffix: $suffix, archs: $archs, version: $version}' >> "$entries"
+    emit_revision "$id" "$image" "$registry" "$repository" "$package" "$lockfile" "$suffix" "$archs" "$version"
     echo "revision tags: $id package $package version $version (tags ${version}-r<N>${suffix} in $repository)"
   done < <(jq -r "${JQ_LIB}"' . as $m | .images | to_entries[] | .key as $n | .value as $i
       | select($i.revision_tags != null)
@@ -1109,7 +1159,8 @@ plan_revision_tags() {
       | (if ($needs | length) == 1 then ($m.packages[$needs[0]]
             | if .source != null and .source.root then (.source.path + "/" + .config) else .config end) else "" end) as $cfg
       | ["\($n)-apko\($v.tag_suffix | sanitize_suffix)", $n, $i.repository, $v.lockfile, $i.revision_tags.package,
-         ($i.revision_tags.suffix + $v.tag_suffix), ($i.builders.apko.archs | join(",")), ($needs | join(",")), $cfg]
+         ($i.revision_tags.suffix + $v.tag_suffix), ($i.builders.apko.archs | join(",")), ($needs | join(",")), $cfg,
+         $i.revision_tags.version_from]
       | join("\u001f")' "$MODEL")
   jq -c -s '.' "$entries" > "$WORK/revisions.json"
   while IFS= read -r line; do

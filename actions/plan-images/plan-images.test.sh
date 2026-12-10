@@ -2319,6 +2319,118 @@ expect_plan_error stream_other_placeholder "$(stream_cat stream_other_placeholde
 rev_lock apko/curl.lock.json curl=8.23.0-r4@x86_64 curl=8.23.0-r4@aarch64 libcurl=8.23.0-r4@x86_64
 popd >/dev/null
 
+# --- revision tags from release tags --------------------------------------------
+
+rel_dir="$TEST_DIR/release"
+mkdir -p "$rel_dir"
+git init -q "$rel_dir/work"
+git -C "$rel_dir/work" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m init
+for t in proxy/v1.9.0 proxy/v1.22.0 proxy/v1.23.0-rc1 proxy/v01.30.0 proxy/v1.22.00 nothing/v1.0.0-rc1 other/v9.0.0; do
+  git -C "$rel_dir/work" update-ref "refs/tags/$t" HEAD
+done
+
+pushd "$rel_dir/work" >/dev/null
+mkdir -p apko
+touch apko/proxy.yaml apko/proxy-slim.yaml apko/nothing.yaml
+cat > release.json <<'JSON'
+{
+  "version": 2,
+  "registry": "registry.example.invalid/images",
+  "images": {
+    "proxy": {
+      "repository": "proxy",
+      "builders": {"apko": {"configs": [
+        {"config": "apko/proxy.yaml"},
+        {"config": "apko/proxy-slim.yaml", "tag_suffix": "-slim"}
+      ]}},
+      "revision_tags": {"version_from": "release_tag"}
+    },
+    "nothing": {
+      "builders": {"apko": {"config": "apko/nothing.yaml"}},
+      "revision_tags": {"version_from": "release_tag"}
+    }
+  }
+}
+JSON
+
+run_plan rel_trusted release.json TRUSTED=true
+assert_eq "$(out_value "$OUT" has_revision_tags)" "true" "has_revision_tags with release tags"
+rel_matrix=$(matrix revision_matrix)
+assert_json "$rel_matrix" '[.[] | "\(.id)=\(.version)\(.suffix)"] | sort | join(",")' \
+  'proxy-apko-slim=v1.22.0-slim,proxy-apko=v1.22.0'
+assert_json "$rel_matrix" '[.[] | .lockfile + "|" + .package] | unique | join(",")' '|'
+assert_json "$rel_matrix" '[.[].image] | unique | join(",")' 'proxy'
+grep -q -F 'revision tags: proxy-apko release tag version v1.22.0 (tags v1.22.0-r<N> in proxy)' "$TEST_DIR/rel_trusted.log" \
+  || fail "release tag plan does not print the resolved version"
+grep -q -F 'revision tags: proxy-apko-slim release tag version v1.22.0 (tags v1.22.0-r<N>-slim in proxy)' "$TEST_DIR/rel_trusted.log" \
+  || fail "release tag plan does not print the resolved slim version"
+grep -q -F 'revision tags: nothing-apko skipped, no stable release tag' "$TEST_DIR/rel_trusted.log" \
+  || fail "an image without a stable release tag was not skipped with a notice"
+
+run_plan rel_untrusted release.json GITHUB_EVENT_NAME=pull_request TRUSTED=false
+assert_eq "$(matrix revision_matrix)" "[]" "revision_matrix on an untrusted release tag run"
+grep -q -F 'revision tags: proxy-apko release tag version v1.22.0 ' "$TEST_DIR/rel_untrusted.log" \
+  || fail "untrusted plan does not print the release tag version"
+
+jq '.images.proxy.revision_tags.package = "proxy"' release.json > rel-package.json
+expect_plan_error rel_package rel-package.json \
+  'image proxy: revision_tags.version_from and revision_tags.package cannot both be set' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = "latest"' release.json > rel-value.json
+expect_plan_error rel_value rel-value.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = false' release.json > rel-false.json
+expect_plan_error rel_false rel-false.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = null' release.json > rel-null.json
+expect_plan_error rel_null rel-null.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+jq '.images.proxy.revision_tags.version_from = ""' release.json > rel-empty.json
+expect_plan_error rel_empty rel-empty.json \
+  'image proxy: revision_tags.version_from must be release_tag' TRUSTED=true
+
+run_plan rel_tag_run release.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/proxy/v1.22.0 \
+  GITHUB_REF_NAME=proxy/v1.22.0 GITHUB_REF_TYPE=tag TRUSTED=true
+assert_eq "$(out_value "$OUT" has_revision_tags)" "false" "has_revision_tags on a release tag run"
+assert_eq "$(matrix revision_matrix)" "[]" "revision_matrix on a release tag run"
+grep -q -F '::notice::revision tags: proxy-apko skipped on tag runs' "$TEST_DIR/rel_tag_run.log" \
+  || fail "release tag run does not skip revision tags with a notice"
+
+git update-ref refs/tags/proxy/v1.24.0-r1 HEAD
+expect_plan_error rel_revision_namespace release.json \
+  "version 'v1.24.0-r1', which uses the -r<N> revision namespace of proxy" \
+  GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/proxy/v1.24.0-r1 GITHUB_REF_NAME=proxy/v1.24.0-r1 \
+  GITHUB_REF_TYPE=tag TRUSTED=true
+git update-ref -d refs/tags/proxy/v1.24.0-r1
+popd >/dev/null
+
+mkdir -p "$rel_dir/nogit/apko"
+cp "$rel_dir/work/release.json" "$rel_dir/nogit/"
+touch "$rel_dir/nogit/apko/proxy.yaml" "$rel_dir/nogit/apko/proxy-slim.yaml" "$rel_dir/nogit/apko/nothing.yaml"
+pushd "$rel_dir/nogit" >/dev/null
+expect_plan_error rel_no_repo release.json 'image proxy: could not list the release tags of proxy' TRUSTED=true
+popd >/dev/null
+
+git init -q "$rel_dir/notags"
+git -C "$rel_dir/notags" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m init
+cp -r "$rel_dir/nogit/." "$rel_dir/notags/"
+pushd "$rel_dir/notags" >/dev/null
+run_plan rel_no_tags release.json TRUSTED=true
+grep -q -F '::warning::revision tags: tags are missing from the checkout' "$TEST_DIR/rel_no_tags.log" \
+  || fail "a checkout without tags does not warn"
+grep -q -F '::notice::revision tags: proxy-apko skipped, no stable release tag' "$TEST_DIR/rel_no_tags.log" \
+  || fail "a skipped release tag is not a notice"
+popd >/dev/null
+
+git clone -q --depth 1 "file://$rel_dir/work" "$rel_dir/shallow"
+cp "$rel_dir/work/release.json" "$rel_dir/shallow/"
+cp -r "$rel_dir/work/apko" "$rel_dir/shallow/"
+pushd "$rel_dir/shallow" >/dev/null
+run_plan rel_shallow release.json TRUSTED=true
+assert_eq "$(git rev-parse --is-shallow-repository)" "true" "shallow test checkout"
+grep -q -F '::warning::revision tags: tags are missing from the checkout' "$TEST_DIR/rel_shallow.log" \
+  || fail "a shallow checkout does not warn about missing tags"
+popd >/dev/null
+
 # --- full_plan_on_default_branch ------------------------------------------------------
 
 jq '.full_plan_on_default_branch = true' "$v2" > "$repo/.github/images.json"

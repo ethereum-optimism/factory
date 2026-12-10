@@ -250,9 +250,9 @@ When an image has both builders, `primary` is required. Other image fields:
   image. See Tag templates.
 - `reproducible`: overrides the top-level value for the apko builder of this
   image. See Reproducible builds.
-- `revision_tags`: object with optional `package` and `suffix`. Adds an
-  immutable `<version>-r<N>` tag to the apko variants of this image. See
-  Revision tags.
+- `revision_tags`: object with optional `package`, `suffix` and `version_from`.
+  Adds an immutable `<version>-r<N>` tag to the apko variants of this image.
+  See Revision tags.
 
 Resolution order for each builder's architectures: the builder's `archs`, then
 the image `archs`, then both architectures. Example: an image still built with
@@ -676,7 +676,7 @@ visible in the lock file and in the SBOM.
 With `curl=8.23.0-r4` in both lock files, `example/curl` gets `8.23.0-r0` and
 `8.23.0-r0-dev`. The other tags of the images are unchanged.
 
-Both keys are optional, and the presence of `revision_tags` opts the image in:
+The keys are optional, and the presence of `revision_tags` opts the image in:
 
 - `package`: the APK package whose locked version names the tags. When the
   image's `needs_packages` names exactly one package, it defaults to
@@ -687,8 +687,56 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
   and resolve the same package version need different suffixes, or each would
   count the other's tags as its own revisions.
 
-The image needs an apko builder with a `lockfile` on every config. Docker
-builders get no revision tags.
+The image needs an apko builder with a `lockfile` on every config, unless it
+sets `version_from`. Docker builders get no revision tags.
+
+#### Version from the release tags
+
+`version_from: "release_tag"` takes the version from the image's releases
+instead of from a lock file:
+
+```json
+"images": {
+  "proxy": {
+    "repository": "example/proxy",
+    "builders": {"apko": {"config": "proxy/apko.yaml"}},
+    "revision_tags": {"version_from": "release_tag"}
+  }
+}
+```
+
+- `<version>` is the highest stable release tag of the image, a git tag named
+  `<image id>/vX.Y.Z` where each of `X`, `Y` and `Z` is a number without
+  leading zeros. `proxy/v1.22.0` and `proxy/v1.9.0` give `v1.22.0`.
+  `proxy/v1.23.0-rc1`, `proxy/v01.30.0` and `proxy/v1.22.00` are ignored. The
+  version keeps its leading `v`, so the tags are `v1.22.0-r0`, and
+  `v1.22.0-r0-slim` for a variant with `tag_suffix` `-slim`.
+- `package` must not be set with `version_from`. Lock files are not read for
+  the version, so a variant needs no `lockfile` for it. A `lockfile` set for
+  the build is still used by the build and by the apk registry rules.
+- The plan reads the local `refs/tags` of the plan job's checkout. The
+  reusable workflow fetches the full history and all tags. An image without a
+  stable release tag is not tagged: the plan prints a notice,
+  `revision tags: <image id> skipped, no stable release tag`, and does not
+  fail. When the checkout is shallow or has no tags, the plan also prints a
+  warning that the tags are missing from the checkout.
+- Revisions in this mode are snapshots of the default branch, built after the
+  latest stable release `X`, and tagged `X-rN`. They are not rebuilds of
+  release `X`. The binaries inside carry the build metadata of the default
+  branch build, not that of the release.
+- A run on a release tag never writes revision tags for an image that sets
+  `version_from`. The plan prints `revision tags: <image id> skipped on tag
+  runs` and emits no revision entry.
+- The tag shape is fixed to `<image id>/vX.Y.Z`. A custom `release.tag_regex`
+  or `release.service` mapping does not change which tags count as release
+  tags for `version_from`.
+- A release tag whose version contains `-r<N>` is rejected for an image that
+  sets `revision_tags`, because that part of the name belongs to the revision
+  tags. Other version suffixes such as `-rc1` are unaffected.
+- Protect `*/v*` tags with a tag ruleset. Whoever can create a release tag
+  chooses the version that the immutable revision tags are named after.
+- Everything else is the same: the `-r<N>` counter, the single writer, and the
+  rule that tags run only for the tip of the default branch.
 
 #### Packages named after a version stream
 

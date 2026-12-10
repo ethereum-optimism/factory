@@ -308,7 +308,8 @@
         "revision_tags": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Opts the apko variants of this image in to revision tags. A trusted run on the tip of the default branch tags each published variant whose smoke tests passed <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder with a lockfile on every config.",
+          "description": "Opts the apko variants of this image in to revision tags. A trusted run on the tip of the default branch tags each published variant whose smoke tests passed <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder. Without version_from it also needs a lockfile on every config. With version_from the version comes from the release tags of the image and no lockfile is needed.",
+          "not": {"required": ["package", "version_from"]},
           "properties": {
             "package": {
               "type": "string",
@@ -319,6 +320,11 @@
               "type": "string",
               "pattern": "^[a-zA-Z0-9.-]*$",
               "description": "Appended after -r<N>, before the variant tag_suffix. Separates images that share a repository and a version. The combined suffix must not start with a digit."
+            },
+            "version_from": {
+              "type": "string",
+              "enum": ["release_tag"],
+              "description": "Takes the version from the highest stable release tag of this image, refs/tags/<image id>/vX.Y.Z with X.Y.Z numeric, sorted by semantic version. The version keeps its leading v, so the tags are v<X.Y.Z>-r<N><suffix><tag_suffix>. Cannot be combined with package. A variant does not need a lockfile for it. An image without a stable release tag is not tagged, and the plan prints a notice."
             }
           }
         },
