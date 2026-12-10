@@ -23,6 +23,10 @@ inputs:
     description: 'Catalog image name to plan alone. Only valid on workflow_dispatch runs. Empty plans as usual.'
     required: false
     default: ''
+  registry:
+    description: 'Registry prefix that replaces the catalog registry for this run. Empty keeps the catalog value.'
+    required: false
+    default: ''
 
 outputs:
   trusted:
@@ -83,6 +87,7 @@ runs:
       env:
         TRUSTED: ${{ inputs.trusted }}
         TARGET: ${{ inputs.target }}
+        REGISTRY_OVERRIDE: ${{ inputs.registry }}
         CATALOG: ${{ inputs.config }}
       run: |
         set -euo pipefail

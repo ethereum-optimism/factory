@@ -900,6 +900,8 @@ jobs:
       target: ${{ inputs.target || '' }}
 ```
 
+The reusable workflow also takes a `registry` input. When it is set, it replaces the catalog `registry` for that run, and an empty value keeps the catalog value.
+
 ## Workflow outputs
 
 The reusable workflow has one output, `published`: a JSON array with one entry
