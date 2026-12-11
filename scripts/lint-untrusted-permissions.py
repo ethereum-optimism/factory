@@ -62,6 +62,9 @@ FETCH_EXTERNAL = ("actions/checkout@", "actions/upload-artifact@", "step-securit
 ASSEMBLE_ACTIONS = {"assemble-image", "install-chainctl", "install-op-apko", "stage-packages"}
 ASSEMBLE_EXTERNAL = FETCH_EXTERNAL + ("actions/download-artifact@",)
 TOKEN_ACTIONS = {"fetch-apks", "install-chainctl", "assemble-image"}
+TOKEN_ENV_NAMES = ("HTTP_AUTH", "APKO_AUTH_ENABLED")
+FILE_COMMANDS = ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE")
+SCRIPT_REF = re.compile(r"GITHUB_ACTION_PATH\}/((?:\.\./)*[A-Za-z0-9_./-]+\.sh)")
 JOB_FACTORY_ALLOWED = {
     FETCH_JOB: TOKEN_ACTIONS,
     ASSEMBLE_JOB: TOKEN_ACTIONS,
@@ -279,6 +282,15 @@ def check_restricted_job(root, where, label, job, names, errors, allowed, extern
             walk_uses(document, arel, errors)
             for value in uses_values(document):
                 check_restricted_uses(label, arel, value, errors, allowed, external)
+            for script_path in referenced_scripts(path, text):
+                if not os.path.isfile(script_path):
+                    continue
+                srel = os.path.relpath(script_path, root)
+                with open(script_path, encoding="utf-8", errors="replace") as handle:
+                    script_text = handle.read()
+                for token in FORBIDDEN_IN_FETCH:
+                    if token in script_text:
+                        errors.append(f"{where}: script {srel} invoked by {name} references '{token}'")
             for script in run_scripts(document):
                 for line in repo_code_lines(script):
                     errors.append(f"{arel}: run step reached from {label} may execute repository code: {line}")
@@ -346,6 +358,67 @@ def check_smoke_gates_promote(where, job, errors):
                 )
 
 
+def token_file_command_lines(text):
+    """Return the lines that pass a token variable to a file command such as GITHUB_ENV."""
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if any(name in line for name in TOKEN_ENV_NAMES) and any(cmd in line for cmd in FILE_COMMANDS)
+    ]
+
+
+def referenced_scripts(path, text):
+    """Shell scripts a composite action invokes through ${GITHUB_ACTION_PATH}, resolved to files."""
+    base = os.path.dirname(path)
+    return [os.path.normpath(os.path.join(base, match.group(1))) for match in SCRIPT_REF.finditer(text)]
+
+
+def check_token_file_commands(root, where, job, names, errors):
+    """No job step or action it reaches, nor a script that action invokes, may write a
+    token variable to a file command. The names may appear in scripts (apko-build.sh
+    reads HTTP_AUTH) but never be persisted to the job."""
+    for script in run_scripts(job):
+        for line in token_file_command_lines(script):
+            errors.append(f"{where}: run step writes a token variable to a file command: {line}")
+    for name in sorted(names):
+        for path in action_files(root, name) or []:
+            if not path.endswith((".yml", ".yaml")):
+                continue
+            arel = os.path.relpath(path, root)
+            document = load_yaml(path)
+            scripts = run_scripts(document)
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            for script_path in referenced_scripts(path, text):
+                if not os.path.isfile(script_path):
+                    errors.append(f"{arel}: invokes a script that does not exist: {os.path.relpath(script_path, root)}")
+                    continue
+                with open(script_path, encoding="utf-8", errors="replace") as handle:
+                    script_text = handle.read()
+                for line in token_file_command_lines(script_text):
+                    errors.append(f"{os.path.relpath(script_path, root)}: writes a token variable to a file command: {line}")
+            for script in scripts:
+                for line in token_file_command_lines(script):
+                    errors.append(f"{arel}: run step writes a token variable to a file command: {line}")
+
+
+def check_token_names_outside_allowlist(root, where, job_id, job, names, errors):
+    """Jobs outside JOB_FACTORY_ALLOWED and the actions they reach may not name the token variables."""
+    text = json.dumps(job, sort_keys=True)
+    for token in TOKEN_ENV_NAMES:
+        if token in text:
+            errors.append(f"{where}: job {job_id} references {token}; only the jobs {sorted(JOB_FACTORY_ALLOWED)} may")
+    for name in sorted(names):
+        for path in action_files(root, name) or []:
+            if not path.endswith((".yml", ".yaml")):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                action_text = handle.read()
+            for token in TOKEN_ENV_NAMES:
+                if token in action_text:
+                    errors.append(f"{where}: action {name} reached by job {job_id} references {token} ({os.path.relpath(path, root)})")
+
+
 def check_job_workflow(root, path, errors):
     document = load_yaml(path)
     rel = os.path.relpath(path, root)
@@ -365,6 +438,9 @@ def check_job_workflow(root, path, errors):
         names = reached_actions(root, job, errors)
         check_smoke_caller(where, job, names, errors)
         check_smoke_gates_promote(where, job, errors)
+        check_token_file_commands(root, where, job, names, errors)
+        if job_id not in JOB_FACTORY_ALLOWED:
+            check_token_names_outside_allowlist(root, where, job_id, job, names, errors)
         if job_id == FETCH_JOB:
             check_restricted_job(root, where, FETCH_JOB, job, names, errors, FETCH_ACTIONS, FETCH_EXTERNAL)
             walk_uses(job, where, errors)

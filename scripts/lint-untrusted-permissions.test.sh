@@ -167,6 +167,23 @@ elif name == "promote_if_always":
 elif name == "promote_continue_on_error":
     mutate("      - name: Copy the tested digest to the registry\n",
            "      - name: Copy the tested digest to the registry\n        continue-on-error: true\n")
+elif name == "token_in_build_job":
+    mutate("      - name: Download assembled image\n",
+           "      - name: Leak\n        run: echo \"$HTTP_AUTH\"\n\n      - name: Download assembled image\n")
+elif name == "token_name_in_reached_action":
+    action = f"{root}/actions/build-image/action.yml"
+    content = open(action, encoding="utf-8").read()
+    if content.count("Build one image for amd64") != 1:
+        raise SystemExit("anchor not unique for token_name_in_reached_action")
+    open(action, "w", encoding="utf-8").write(content.replace("Build one image for amd64", "Build one image for amd64 with APKO_AUTH_ENABLED"))
+elif name == "token_script_forbidden_token":
+    script = f"{root}/actions/build-image/apko-build.sh"
+    content = open(script, encoding="utf-8").read()
+    open(script, "w", encoding="utf-8").write(content + "gcloud auth print-access-token\n")
+elif name == "token_file_command_script":
+    script = f"{root}/actions/build-image/apko-build.sh"
+    content = open(script, encoding="utf-8").read()
+    open(script, "w", encoding="utf-8").write(content + 'echo "HTTP_AUTH=$HTTP_AUTH" >> "$GITHUB_ENV"\n')
 else:
     raise SystemExit(f"unknown case {name}")
 open(wf, "w", encoding="utf-8").write(text)
@@ -204,6 +221,10 @@ expect_fail fetch_uses_other_factory_action "fetch-apks may only use the"
 expect_fail fetch_action_runs_workspace_script "reached from fetch-apks may execute repository code"
 expect_fail fetch_extra_permission "fetch-apks permissions must be exactly"
 expect_fail fetch_environment "fetch-apks must not declare an environment"
+expect_fail token_in_build_job "job build references HTTP_AUTH"
+expect_fail token_name_in_reached_action "reached by job build references APKO_AUTH_ENABLED"
+expect_fail token_file_command_script "writes a token variable to a file command"
+expect_fail token_script_forbidden_token "invoked by assemble-image references 'gcloud'"
 expect_fail chainctl_outside_fetch "only the fetch-apks, assemble or publish job may reach actions/install-chainctl"
 expect_fail assemble_reaches_smoke "assemble may only use the"
 expect_fail publish_without_artifact_metadata "privileged permissions must be"
