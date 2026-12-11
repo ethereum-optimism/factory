@@ -1,0 +1,96 @@
+name: 'Assemble image'
+description: >
+  Build one unlocked apko image for amd64 with apko build inside the pinned
+  Wolfi SDK image, and write its image archive to tarball. The Chainguard
+  registry token is obtained in the same run step that starts apko, sent only
+  to that apko process, and removed by a logout step that always runs. Caller
+  repository code is not executed. Use actions/build-image for every other leg.
+
+inputs:
+  image:
+    description: 'Catalog image name, used for messages.'
+    required: true
+  local_ref:
+    description: 'Tag written into the image archive.'
+    required: true
+  config:
+    description: 'apko configuration path, relative to the repository root.'
+    required: true
+  repositories:
+    description: 'Comma-separated APK repository directories from stage-packages. Empty when the config installs no same-run package.'
+    required: false
+    default: ''
+  apk_auth:
+    description: 'JSON request from plan-images apk_auth: host, path_prefix, redirect_hosts and identity. Required.'
+    required: true
+  tarball:
+    description: 'Path that receives the image archive written by apko build.'
+    required: true
+
+outputs:
+  tarball:
+    description: 'Path of the image archive, as given in tarball.'
+    value: ${{ inputs.tarball }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve apko sandbox image
+      id: sandbox
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "image=$(tr -d '[:space:]' < "${GITHUB_ACTION_PATH}/../apko-sdk/image")" >> "$GITHUB_OUTPUT"
+
+    - name: Install op-apko
+      id: apko_bin
+      uses: ./.factory/actions/install-op-apko
+
+    - name: Report apko version in the sandbox
+      shell: bash
+      env:
+        APKO_SANDBOX: ${{ steps.sandbox.outputs.image }}
+        APKO_BIN: ${{ steps.apko_bin.outputs.path }}
+      run: bash "${GITHUB_ACTION_PATH}/../build-image/apko-version-check.sh"
+
+    - name: Install chainctl
+      uses: ./.factory/actions/install-chainctl
+
+    - name: Build image with apko
+      shell: bash
+      env:
+        APKO_SANDBOX: ${{ steps.sandbox.outputs.image }}
+        APKO_BIN: ${{ steps.apko_bin.outputs.path }}
+        APKO_CONFIG: ${{ inputs.config }}
+        APKO_TAG: ${{ inputs.local_ref }}
+        APKO_REPOSITORIES: ${{ inputs.repositories }}
+        APKO_TARBALL_OUT: ${{ inputs.tarball }}
+        APK_AUTH: ${{ inputs.apk_auth }}
+        APKO_BUILD_ROOT: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        host="$(jq -r '.host // ""' <<< "$APK_AUTH")"
+        identity="$(jq -r '.identity // ""' <<< "$APK_AUTH")"
+        if [ -z "$host" ] || [ -z "$identity" ]; then
+          echo "::error::apk_auth needs host and identity" >&2
+          exit 1
+        fi
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          echo "::error::apk_registry.chainguard_identity is set but this run has no OIDC token; the caller must grant id-token: write" >&2
+          exit 1
+        fi
+        chainctl auth login --identity "$identity"
+        chainctl auth login --identity "$identity" --audience "$host"
+        token="$(chainctl auth token --audience "$host")"
+        if [ -z "$token" ]; then
+          echo "::error::chainctl returned no token for $host" >&2
+          exit 1
+        fi
+        echo "::add-mask::$token"
+        export HTTP_AUTH="basic:${host}:user:${token}"
+        APKO_AUTH_ENABLED=true bash "${GITHUB_ACTION_PATH}/../build-image/apko-build.sh"
+
+    - name: Log out of chainctl
+      if: always()
+      shell: bash
+      run: chainctl auth logout || true

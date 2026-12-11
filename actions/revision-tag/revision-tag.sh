@@ -93,11 +93,59 @@ if [ "$count" -eq 0 ]; then
   exit 0
 fi
 
+ids=()
+versions=()
+suffixes=()
+repos=()
+bad=()
 for ((i = 0; i < count; i++)); do
   id="$(jq -r --argjson i "$i" '.[$i].id' <<< "$REVISION_MATRIX")"
   version="$(jq -r --argjson i "$i" '.[$i].version' <<< "$REVISION_MATRIX")"
   suffix="$(jq -r --argjson i "$i" '.[$i].suffix // ""' <<< "$REVISION_MATRIX")"
   repo="$(jq -r --argjson i "$i" '.[$i] | .registry + "/" + .repository' <<< "$REVISION_MATRIX")"
+  from_sbom="$(jq -r --argjson i "$i" '.[$i].version_from_sbom // false' <<< "$REVISION_MATRIX")"
+  ids+=("$id")
+  suffixes+=("$suffix")
+  repos+=("$repo")
+  bad+=(0)
+  if [ "$from_sbom" = true ]; then
+    version_file="${REVISION_VERSIONS_DIR:-}/${id}.txt"
+    if [ -z "${REVISION_VERSIONS_DIR:-}" ] || [ ! -f "$version_file" ]; then
+      problem "$id" "no version was read from the SBOM at publish"
+      bad[i]=1
+      versions+=("")
+      continue
+    fi
+    version="$(tr -d '[:space:]' < "$version_file")"
+    if [[ ! "${version}-r0${suffix}" =~ $TAG_RE ]]; then
+      problem "$id" "SBOM version '$version' does not give a valid tag"
+      bad[i]=1
+      versions+=("")
+      continue
+    fi
+  fi
+  versions+=("$version")
+done
+
+for ((i = 0; i < count; i++)); do
+  [ "${bad[i]}" = 0 ] || continue
+  for ((j = i + 1; j < count; j++)); do
+    [ "${bad[j]}" = 0 ] || continue
+    if [ "${repos[i]}" = "${repos[j]}" ] && [ "${versions[i]}" = "${versions[j]}" ] && [ "${suffixes[i]}" = "${suffixes[j]}" ]; then
+      problem "${ids[i]}" "shares repository ${repos[i]}, version ${versions[i]} and suffix \"${suffixes[i]}\" with ${ids[j]}, so their revision tags would collide"
+      problem "${ids[j]}" "shares repository ${repos[j]}, version ${versions[j]} and suffix \"${suffixes[j]}\" with ${ids[i]}, so their revision tags would collide"
+      bad[i]=1
+      bad[j]=1
+    fi
+  done
+done
+
+for ((i = 0; i < count; i++)); do
+  [ "${bad[i]}" = 0 ] || continue
+  id="${ids[i]}"
+  version="${versions[i]}"
+  suffix="${suffixes[i]}"
+  repo="${repos[i]}"
   digest="$(jq -r --arg id "$id" '[.[] | select(.id == $id) | .digest] | if length == 1 then .[0] else "" end' <<< "$IMAGES")"
 
   if [ -z "$digest" ]; then

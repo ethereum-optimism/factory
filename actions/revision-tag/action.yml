@@ -25,6 +25,10 @@ inputs:
     description: 'Directory with one <smoke leg id>.txt file per passed smoke leg, holding the digest that leg tested.'
     required: false
     default: ''
+  revision_versions_dir:
+    description: 'Directory with one <image id>.txt per revision entry that sets version_from_sbom, holding the version read from the SBOM at publish.'
+    required: false
+    default: ''
   repository:
     description: 'Repository that owns the default branch, owner/name.'
     required: true
@@ -94,4 +98,5 @@ runs:
         IMAGES: ${{ inputs.images }}
         SMOKE_MATRIX: ${{ inputs.smoke_matrix }}
         SMOKE_PASSED_DIR: ${{ inputs.smoke_passed_dir }}
+        REVISION_VERSIONS_DIR: ${{ inputs.revision_versions_dir }}
       run: bash "${GITHUB_ACTION_PATH}/revision-tag.sh"

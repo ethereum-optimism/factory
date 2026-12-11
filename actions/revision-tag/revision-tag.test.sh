@@ -257,4 +257,43 @@ if [ "$(cut -d= -f1 "$STORE/tag.log" | sort | uniq -d | wc -l | tr -d ' ')" != "
   fail "a tag was written twice: $(cut -d= -f1 "$STORE/tag.log" | sort | uniq -d)"
 fi
 
+# Entries with version_from_sbom take their version from the publish-time artifact.
+sbom_entry() {
+  jq -c -n --arg id "$1" --arg registry "$REGISTRY" --arg repository "$2" --arg suffix "${3:-}" \
+    '{id: $id, image: $id, registry: $registry, repository: $repository, version: "", suffix: $suffix, version_from_sbom: true}'
+}
+VERSIONS="$WORK/versions"
+mkdir -p "$VERSIONS"
+printf '2.0.0\n' > "$VERSIONS/sbom-apko.txt"
+run_tag sbom_ok "[$(sbom_entry sbom-apko sbomapp)]" "[$(published sbom-apko "$D1")]" REVISION_VERSIONS_DIR="$VERSIONS" \
+  || fail "sbom run failed: $(cat "$WORK/sbom_ok.log")"
+expect_log sbom_ok "revision-tag: image=sbom-apko version=2.0.0 previous=none@none action=tagged tag=2.0.0-r0"
+[ "$(tag_digest sbomapp 2.0.0-r0)" = "$D1" ] || fail "sbom entry was not tagged with its digest"
+
+run_tag sbom_missing "[$(sbom_entry sbom-missing-apko sbomapp)]" "[$(published sbom-missing-apko "$D2")]" REVISION_VERSIONS_DIR="$VERSIONS" \
+  && fail "an unlocked entry without a version artifact was tagged"
+expect_log sbom_missing "no version was read from the SBOM at publish"
+[ -z "$(tag_digest sbomapp 2.0.0-r1)" ] || fail "a tag was written without a version artifact"
+
+printf '3.0.0\n' > "$VERSIONS/sbom-two-a-apko.txt"
+printf '3.0.0\n' > "$VERSIONS/sbom-two-b-apko.txt"
+run_tag sbom_collide "[$(sbom_entry sbom-two-a-apko collide), $(sbom_entry sbom-two-b-apko collide)]" \
+  "[$(published sbom-two-a-apko "$D1"), $(published sbom-two-b-apko "$D2")]" REVISION_VERSIONS_DIR="$VERSIONS" \
+  && fail "two unlocked entries with the same version and suffix were both accepted"
+expect_log sbom_collide "sbom-two-a-apko: shares repository"
+expect_log sbom_collide "would collide"
+[ -z "$(tag_digest collide 3.0.0-r0)" ] || fail "a colliding entry was tagged"
+
+printf '4.0.0\n' > "$VERSIONS/sbom-mixed-apko.txt"
+run_tag sbom_mixed_collide "[$(entry mixed-apko mixed 4.0.0), $(sbom_entry sbom-mixed-apko mixed)]" \
+  "[$(published mixed-apko "$D1"), $(published sbom-mixed-apko "$D2")]" REVISION_VERSIONS_DIR="$VERSIONS" \
+  && fail "a locked and an unlocked entry that collide were both accepted"
+expect_log sbom_mixed_collide "would collide"
+[ -z "$(tag_digest mixed 4.0.0-r0)" ] || fail "a colliding locked entry was tagged"
+
+printf 'bad~version\n' > "$VERSIONS/sbom-bad-apko.txt"
+run_tag sbom_bad "[$(sbom_entry sbom-bad-apko badapp)]" "[$(published sbom-bad-apko "$D1")]" REVISION_VERSIONS_DIR="$VERSIONS" \
+  && fail "an invalid SBOM version was accepted"
+expect_log sbom_bad "does not give a valid tag"
+
 echo "revision-tag tests passed"
