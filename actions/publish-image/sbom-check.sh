@@ -2,8 +2,8 @@
 # Checks the SPDX SBOMs that apko wrote for one publish leg.
 #
 # Environment:
-#   SBOM_DIR          directory with one SPDX JSON file per architecture, plus
-#                     sbom-referrers.json, which is ignored.
+#   SBOM_DIR          directory with sbom-<arch>.spdx.json per architecture, plus
+#                     sbom-index.spdx.json and sbom-referrers.json, which are not checked.
 #   LEG_ID            publish leg id.
 #   REPOSITORIES      comma-separated APK repository directories staged for the
 #                     leg (stage-packages output). Each holds <arch>/APKINDEX.tar.gz.
@@ -22,15 +22,17 @@ fail() {
   exit 1
 }
 
+# apko writes one SPDX file per architecture, sbom-<arch>.spdx.json. The index
+# SBOM of a multi-architecture publish lists no APK packages and is not checked.
 spdx_files=()
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   if jq -e '(.spdxVersion? // "") != ""' "$file" > /dev/null 2>&1; then
     spdx_files+=("$file")
   fi
-done < <(find "$SBOM_DIR" -maxdepth 1 -type f -name '*.json' ! -name 'sbom-referrers.json' | sort)
+done < <(find "$SBOM_DIR" -maxdepth 1 -type f -name 'sbom-*.spdx.json' ! -name 'sbom-index.spdx.json' | sort)
 if [ "${#spdx_files[@]}" -eq 0 ]; then
-  fail "no SPDX SBOM in $SBOM_DIR"
+  fail "no per-architecture SPDX SBOM (sbom-<arch>.spdx.json) in $SBOM_DIR"
 fi
 
 # Every package staged for this leg must be in every architecture's SBOM at the staged version.

@@ -39,9 +39,20 @@ write_repos() {
   mkdir -p "$TEST_DIR/repos/stack/x86_64" "$TEST_DIR/repos/stack/aarch64" "$TEST_DIR/sbom"
   apkindex "$TEST_DIR/repos/stack/x86_64/APKINDEX.tar.gz" stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4
   apkindex "$TEST_DIR/repos/stack/aarch64/APKINDEX.tar.gz" stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4
-  spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
-  spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+  spdx "$TEST_DIR/sbom/sbom-amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+  spdx "$TEST_DIR/sbom/sbom-arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+  index_sbom "$TEST_DIR/sbom/sbom-index.spdx.json"
   echo '[{"arch":"amd64"}]' > "$TEST_DIR/sbom/sbom-referrers.json"
+}
+
+# index_sbom <file>: the shape of apko's index SBOM. It names the index, one image
+# per architecture and the OS, and no APK packages.
+index_sbom() {
+  jq -n '{spdxVersion: "SPDX-2.3", packages: [
+    {name: "registry.invalid/x", versionInfo: "sha256:index"},
+    {name: "sha256:aaaaaaaa", versionInfo: "sha256:aaaaaaaa"},
+    {name: "sha256:bbbbbbbb", versionInfo: "sha256:bbbbbbbb"},
+    {name: "wolfi", versionInfo: "20240101"}]}' > "$1"
 }
 
 # run_check <name> <revision package or ""> <repositories> <expect: ok|fail> [message]
@@ -79,12 +90,12 @@ run_check no_repos "" "" ok
 
 write_repos
 run_check shadowed "" "$REPO" ok
-spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r5 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
-run_check shadowed "" "$REPO" fail "stack-pkg is '1.2.3-r5' in arm64.spdx.json, but the staged package is 1.2.3-r4; a registry package may have replaced the local one"
+spdx "$TEST_DIR/sbom/sbom-arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r5 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+run_check shadowed "" "$REPO" fail "stack-pkg is '1.2.3-r5' in sbom-arm64.spdx.json, but the staged package is 1.2.3-r4; a registry package may have replaced the local one"
 
 write_repos
-spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 proxy-3.6=3.6.3-r2
-run_check absent_from_sbom "" "$REPO" fail "stack-doc is 'absent' in amd64.spdx.json"
+spdx "$TEST_DIR/sbom/sbom-amd64.spdx.json" base=1-r0 curl=8.23.0-r4 proxy-3.6=3.6.3-r2
+run_check absent_from_sbom "" "$REPO" fail "stack-doc is 'absent' in sbom-amd64.spdx.json"
 
 write_repos
 apkindex "$TEST_DIR/repos/stack/aarch64/APKINDEX.tar.gz" stack-pkg=1.2.3-r9 stack-doc=1.2.3-r4
@@ -97,17 +108,21 @@ run_check no_index "" "$TEST_DIR/repos/empty" fail "no APKINDEX.tar.gz under sta
 write_repos
 run_check stream_ok 'proxy-{stream}' "" ok
 [ "$(cat "$TEST_DIR/stream_ok.version")" = "3.6.3" ] || fail "stream: version $(cat "$TEST_DIR/stream_ok.version")"
-spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.4-r0
+spdx "$TEST_DIR/sbom/sbom-arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.4-r0
 run_check stream_disagree 'proxy-{stream}' "" fail "architectures disagree on the version of proxy-{stream}: 3.6.3 and 3.6.4"
 
 write_repos
-run_check missing libcurl "" fail "package libcurl is not in amd64.spdx.json"
-spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2 proxy-3.7=3.7.0-r0
-run_check several 'proxy-{stream}' "" fail "several packages match proxy-{stream} in amd64.spdx.json: proxy-3.6,proxy-3.7"
+run_check missing libcurl "" fail "package libcurl is not in sbom-amd64.spdx.json"
+spdx "$TEST_DIR/sbom/sbom-amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2 proxy-3.7=3.7.0-r0
+run_check several 'proxy-{stream}' "" fail "several packages match proxy-{stream} in sbom-amd64.spdx.json: proxy-3.6,proxy-3.7"
 
 write_repos
-rm -f "$TEST_DIR/sbom/amd64.spdx.json" "$TEST_DIR/sbom/arm64.spdx.json"
-run_check no_spdx curl "" fail "no SPDX SBOM"
+rm -f "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$TEST_DIR/sbom/sbom-arm64.spdx.json"
+run_check no_spdx curl "" fail "no per-architecture SPDX SBOM"
+
+write_repos
+rm -f "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$TEST_DIR/sbom/sbom-arm64.spdx.json"
+run_check index_only "" "$REPO" fail "no per-architecture SPDX SBOM"
 
 write_repos
 run_check no_revision "" "" ok
