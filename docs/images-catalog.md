@@ -415,7 +415,8 @@ the calling repository. When planned images or packages name lock files, the
 apko cache directory and uploads it as the `apk-cache` artifact. The lock files
 are read as data, and nothing from the calling repository runs in that job.
 
-`apk_registry` is required when any lock file is set. Setting it also turns
+`apk_registry` is required when any lock file is set. Lock files are optional
+with `apk_registry`: an apko config may omit `lockfile`. Setting it also turns
 on an allowlist check in the planner, on every run and for the whole catalog,
 not only the planned images. The plan fails, listing every violation, unless:
 
@@ -424,7 +425,8 @@ not only the planned images. The plan fails, listing every violation, unless:
   an https URL on `host` under `path_prefix`, and no apko config uses `include`;
 - every repository of every melange config's build environment, main test
   environment, and subpackage test environments is a local path or such a URL;
-- every apko config sets `lockfile`;
+- for an apko config without a `lockfile`, every `contents.runtime_repositories`
+  entry is also a local path or such a URL;
 - every keyring URL of every apko config, melange build and test
   environment, and lock file is such a URL (local key paths are allowed);
 - every lock file and environment lock file exists, is not marked
@@ -457,8 +459,9 @@ The job fails, listing every problem, when:
 Local packages (`local: true`) are skipped. Untrusted runs fetch `x86_64`
 entries only. When `chainguard_identity` is set and a pull request
 runs without an OIDC token (from a fork, or opened by Dependabot), the planner
-skips the apko builders with lock files and the packages with environment lock
-files, with a notice for each, and plans the rest. The plan fails when a lock file is missing from the checkout.
+skips the apko builders and the packages with environment lock files, with a
+notice for each, and plans the rest. Every apko config under `apk_registry`
+reads from the registry, so this covers configs without a lock file too. The plan fails when a lock file is missing from the checkout.
 
 An apko variant with a `lockfile` builds and publishes from the `apk-cache`
 artifact with `apko --lockfile --offline --cache-dir --require-strong-checksums`
@@ -687,8 +690,12 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
   and resolve the same package version need different suffixes, or each would
   count the other's tags as its own revisions.
 
-The image needs an apko builder with a `lockfile` on every config. Docker
-builders get no revision tags.
+The image needs an apko builder. Docker builders get no revision tags.
+
+A config with a `lockfile` gets its version from that lock file when the plan
+runs. A config without a `lockfile` has no version at plan time, so its
+version is read at publish time, from the SBOM of the published image. The
+plan does not check the tags of such a config for validity or collisions.
 
 #### Packages named after a version stream
 

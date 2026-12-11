@@ -104,7 +104,7 @@
         "host",
         "path_prefix"
       ],
-      "description": "APK registry for lock file builds. When set, the fetch-apks job downloads every package and index pinned by the planned lockfile and env_lockfile entries, and refuses any URL that is not https on host under path_prefix and any package without a whole-file sha256. The planner also fails unless every apko config sets lockfile and every apko and melange repository and keyring and every locked URL in the catalog is on this allowlist. Pull requests without an OIDC token skip lock file targets when chainguard_identity is set.",
+      "description": "APK registry for lock file builds. When set, the fetch-apks job downloads every package and index pinned by the planned lockfile and env_lockfile entries, and refuses any URL that is not https on host under path_prefix and any package without a whole-file sha256. The planner also fails unless every apko and melange repository and keyring and every locked URL in the catalog is on this allowlist. Apko configs without a lockfile are checked the same way, including runtime_repositories. Pull requests without an OIDC token skip lock file targets when chainguard_identity is set.",
       "properties": {
         "host": {
           "type": "string",
@@ -308,7 +308,7 @@
         "revision_tags": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Opts the apko variants of this image in to revision tags. A trusted run on the tip of the default branch tags each published variant whose smoke tests passed <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder with a lockfile on every config.",
+          "description": "Opts the apko variants of this image in to revision tags. A trusted run on the tip of the default branch tags each published variant whose smoke tests passed <version>-r<N><suffix><tag_suffix>. version is the version of package in the variant's lock file without the APK -r<N>. N starts at 0 for a version and goes up by one when the published digest differs from the highest existing revision. An existing revision tag is never moved. Requires an apko builder. A config without a lockfile is read at publish time instead of from its lock file.",
           "properties": {
             "package": {
               "type": "string",
