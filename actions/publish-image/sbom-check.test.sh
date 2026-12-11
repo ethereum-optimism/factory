@@ -12,13 +12,27 @@ fail() {
   exit 1
 }
 
+apk_pkg() { # apk_pkg <name> <version>: an installed APK package, as apko writes it.
+  jq -n -c --arg n "$1" --arg v "$2" '{name: $n, versionInfo: $v, externalRefs: [{referenceCategory: "PACKAGE-MANAGER", referenceType: "purl", referenceLocator: ("pkg:apk/wolfi/" + $n + "@" + $v + "?arch=x86_64")}]}'
+}
+
+source_pkg() { # source_pkg <name> <version> [purl]: a package recorded inside an APK SBOM; no purl omits externalRefs.
+  jq -n -c --arg n "$1" --arg v "$2" --arg p "${3:-}" '{name: $n, versionInfo: $v} + (if $p == "" then {} else {externalRefs: [{referenceCategory: "PACKAGE-MANAGER", referenceType: "purl", referenceLocator: $p}]} end)'
+}
+
 spdx() { # spdx <file> <name=version>...
   local file="$1" spec entries=()
   shift
   for spec in "$@"; do
-    entries+=("$(jq -n -c --arg n "${spec%%=*}" --arg v "${spec#*=}" '{name: $n, versionInfo: $v}')")
+    entries+=("$(apk_pkg "${spec%%=*}" "${spec#*=}")")
   done
   printf '%s\n' "${entries[@]}" | jq -s '{spdxVersion: "SPDX-2.3", packages: .}' > "$file"
+}
+
+spdx_mixed() { # spdx_mixed <file> <package object>...
+  local file="$1"
+  shift
+  printf '%s\n' "$@" | jq -s '{spdxVersion: "SPDX-2.3", packages: .}' > "$file"
 }
 
 # apkindex <file> <name=version>...: writes an APKINDEX stream and packs it as APKINDEX.tar.gz.
@@ -127,5 +141,47 @@ run_check index_only "" "$REPO" fail "no per-architecture SPDX SBOM"
 write_repos
 run_check no_revision "" "" ok
 [ ! -f "$TEST_DIR/no_revision.version" ] || fail "no revision entry wrote a version"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg curl 8.23.0-r4)" "$(source_pkg curl curl-8_23_0 pkg:github/curl/curl@curl-8_23_0)" "$(apk_pkg proxy-3.6 3.6.3-r2)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg curl 8.23.0-r4)" "$(source_pkg curl curl-8_23_0 pkg:github/curl/curl@curl-8_23_0)"
+run_check revision_github_source curl "" ok
+[ "$(cat "$TEST_DIR/revision_github_source.version")" = "8.23.0" ] || fail "github source: version $(cat "$TEST_DIR/revision_github_source.version")"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg curl 8.23.0-r4)" "$(source_pkg curl 8.99.0 pkg:generic/curl@8.99.0)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg curl 8.23.0-r4)" "$(source_pkg curl 8.99.0)"
+run_check revision_generic_and_bare curl "" ok
+[ "$(cat "$TEST_DIR/revision_generic_and_bare.version")" = "8.23.0" ] || fail "generic and bare: version $(cat "$TEST_DIR/revision_generic_and_bare.version")"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg proxy-3.6 3.6.3-r2)" "$(source_pkg proxy-3.6 v3.6.9 pkg:github/example/proxy@v3.6.9)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg proxy-3.6 3.6.3-r2)" "$(source_pkg proxy-3.6 v3.6.9 pkg:github/example/proxy@v3.6.9)"
+run_check revision_stream_github_source 'proxy-{stream}' "" ok
+[ "$(cat "$TEST_DIR/revision_stream_github_source.version")" = "3.6.3" ] || fail "stream github source: version $(cat "$TEST_DIR/revision_stream_github_source.version")"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg curl 8.23.0-r4)" "$(apk_pkg curl 8.24.0-r0)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg curl 8.23.0-r4)"
+run_check two_apk_versions curl "" fail "package curl has different versions in sbom-amd64.spdx.json: 8.23.0-r4,8.24.0-r0"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg base 1-r0)" "$(source_pkg curl curl-8_23_0 pkg:github/curl/curl@curl-8_23_0)" "$(apk_pkg proxy-3.6 3.6.3-r2)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg base 1-r0)" "$(source_pkg curl curl-8_23_0 pkg:github/curl/curl@curl-8_23_0)"
+run_check only_source_for_package curl "" fail "package curl is not in sbom-amd64.spdx.json"
+
+write_repos
+stack_sbom() { # stack_sbom <file> <stack-pkg source version>
+  spdx_mixed "$1" "$(apk_pkg base 1-r0)" "$(apk_pkg stack-pkg 1.2.3-r4)" "$(apk_pkg stack-doc 1.2.3-r4)" "$(source_pkg stack-pkg "$2" pkg:github/example/stack-pkg@"$2")" "$(source_pkg stack-doc 9.9.9)" "$(source_pkg stack-pkg 7.7.7)"
+}
+stack_sbom "$TEST_DIR/sbom/sbom-amd64.spdx.json" 2.0.0
+stack_sbom "$TEST_DIR/sbom/sbom-arm64.spdx.json" 2.0.1
+run_check staged_source_packages "" "$REPO" ok
+grep -q 'stack-pkg 1.2.3-r4 matches the staged package in every architecture' "$TEST_DIR/staged_source_packages.log" || fail "staged source packages not compared against APK packages"
+
+write_repos
+spdx_mixed "$TEST_DIR/sbom/sbom-amd64.spdx.json" "$(apk_pkg base 1-r0)" "$(apk_pkg stack-pkg 1.2.3-r4)" "$(source_pkg stack-doc 1.2.3-r4 pkg:github/example/stack-doc@1.2.3-r4)" "$(apk_pkg proxy-3.6 3.6.3-r2)"
+spdx_mixed "$TEST_DIR/sbom/sbom-arm64.spdx.json" "$(apk_pkg base 1-r0)" "$(apk_pkg stack-pkg 1.2.3-r4)" "$(apk_pkg stack-doc 1.2.3-r4)" "$(apk_pkg proxy-3.6 3.6.3-r2)"
+run_check staged_only_source_match "" "$REPO" fail "stack-doc is 'absent' in sbom-amd64.spdx.json"
 
 echo "sbom-check tests passed"
