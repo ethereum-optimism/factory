@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests sbom-check.sh with small SPDX fixtures.
+# Tests sbom-check.sh with small SPDX fixtures and staged APKINDEX fixtures.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -21,17 +21,32 @@ spdx() { # spdx <file> <name=version>...
   printf '%s\n' "${entries[@]}" | jq -s '{spdxVersion: "SPDX-2.3", packages: .}' > "$file"
 }
 
-write_sboms() {
-  rm -rf "$TEST_DIR/sbom"
-  mkdir -p "$TEST_DIR/sbom"
-  spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 proxy-3.6=3.6.3-r2
-  spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 proxy-3.6=3.6.3-r5
+# apkindex <file> <name=version>...: writes an APKINDEX stream and packs it as APKINDEX.tar.gz.
+apkindex() {
+  local file="$1" spec tmp
+  shift
+  tmp="$(mktemp -d)"
+  for spec in "$@"; do
+    printf 'P:%s\nV:%s\n\n' "${spec%%=*}" "${spec#*=}" >> "$tmp/APKINDEX"
+  done
+  tar -czf "$file" -C "$tmp" APKINDEX
+  rm -rf "$tmp"
+}
+
+# write_repos: the staged repository for the stack package, one index per architecture.
+write_repos() {
+  rm -rf "$TEST_DIR/repos" "$TEST_DIR/sbom"
+  mkdir -p "$TEST_DIR/repos/stack/x86_64" "$TEST_DIR/repos/stack/aarch64" "$TEST_DIR/sbom"
+  apkindex "$TEST_DIR/repos/stack/x86_64/APKINDEX.tar.gz" stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4
+  apkindex "$TEST_DIR/repos/stack/aarch64/APKINDEX.tar.gz" stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4
+  spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+  spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
   echo '[{"arch":"amd64"}]' > "$TEST_DIR/sbom/sbom-referrers.json"
 }
 
-# run_check <name> <revision package or ""> <recipes JSON> [expect: ok|fail] [message]
+# run_check <name> <revision package or ""> <repositories> <expect: ok|fail> [message]
 run_check() {
-  local name="$1" package="$2" recipes="$3" expect="$4" message="${5:-}" matrix status=0
+  local name="$1" package="$2" repos="$3" expect="$4" message="${5:-}" matrix status=0
   if [ -n "$package" ]; then
     matrix=$(jq -n -c --arg id "$LEG" --arg p "$package" \
       '[{id: $id, image: "curl-v8", package: $p, version: "", version_from_sbom: true}]')
@@ -40,7 +55,7 @@ run_check() {
   fi
   rm -f "$TEST_DIR/$name.version"
   env -i PATH="$PATH" SBOM_DIR="$TEST_DIR/sbom" LEG_ID="$LEG" VERSION_OUT="$TEST_DIR/$name.version" \
-    REVISION_MATRIX="$matrix" NEEDS_RECIPES="$recipes" bash "$CHECK" > "$TEST_DIR/$name.log" 2>&1 || status=$?
+    REVISION_MATRIX="$matrix" REPOSITORIES="$repos" bash "$CHECK" > "$TEST_DIR/$name.log" 2>&1 || status=$?
   if [ "$expect" = ok ] && [ "$status" -ne 0 ]; then
     cat "$TEST_DIR/$name.log" >&2
     fail "$name: expected success"
@@ -51,32 +66,51 @@ run_check() {
   fi
 }
 
-write_sboms
-run_check exact curl "{}" ok
+REPO="$TEST_DIR/repos/stack"
+write_repos
+run_check exact curl "" ok
 [ "$(cat "$TEST_DIR/exact.version")" = "8.23.0" ] || fail "exact name: version $(cat "$TEST_DIR/exact.version")"
 
-run_check stream_rev_only 'proxy-{stream}' "{}" ok
-[ "$(cat "$TEST_DIR/stream_rev_only.version")" = "3.6.3" ] || fail "stream: version $(cat "$TEST_DIR/stream_rev_only.version")"
-spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 proxy-3.6=3.6.4-r0
-run_check stream_disagree 'proxy-{stream}' "{}" fail "architectures disagree on the version of proxy-{stream}: 3.6.3 and 3.6.4"
+run_check staged_ok "" "$REPO" ok
+grep -q 'stack-pkg 1.2.3-r4 matches the staged package in every architecture' "$TEST_DIR/staged_ok.log" || fail "staged package not compared"
 
-write_sboms
-run_check missing libcurl "{}" fail "package libcurl is not in amd64.spdx.json"
-spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 proxy-3.6=3.6.3-r2 proxy-3.7=3.7.0-r0
-run_check several 'proxy-{stream}' "{}" fail "several packages match proxy-{stream} in amd64.spdx.json: proxy-3.6,proxy-3.7"
+write_repos
+run_check no_repos "" "" ok
 
-write_sboms
-run_check recipe_ok "" '{"stack":{"name":"stack-pkg","version":"1.2.3-r4"}}' ok
-run_check recipe_shadowed "" '{"stack":{"name":"stack-pkg","version":"1.2.3-r5"}}' fail "a registry package may have replaced the local one"
-run_check recipe_absent "" '{"stack":{"name":"other","version":"1.0-r0"}}' fail "package other is 'absent'"
-run_check recipe_missing "" '{"stack":null}' fail "package stack has no melange recipe in the checkout"
+write_repos
+run_check shadowed "" "$REPO" ok
+spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r5 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2
+run_check shadowed "" "$REPO" fail "stack-pkg is '1.2.3-r5' in arm64.spdx.json, but the staged package is 1.2.3-r4; a registry package may have replaced the local one"
 
-write_sboms
+write_repos
+spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 proxy-3.6=3.6.3-r2
+run_check absent_from_sbom "" "$REPO" fail "stack-doc is 'absent' in amd64.spdx.json"
+
+write_repos
+apkindex "$TEST_DIR/repos/stack/aarch64/APKINDEX.tar.gz" stack-pkg=1.2.3-r9 stack-doc=1.2.3-r4
+run_check staged_arch_disagree "" "$REPO" fail "staged package stack-pkg has more than one version"
+
+write_repos
+rm -rf "$TEST_DIR/repos/empty" && mkdir -p "$TEST_DIR/repos/empty"
+run_check no_index "" "$TEST_DIR/repos/empty" fail "no APKINDEX.tar.gz under staged repository"
+
+write_repos
+run_check stream_ok 'proxy-{stream}' "" ok
+[ "$(cat "$TEST_DIR/stream_ok.version")" = "3.6.3" ] || fail "stream: version $(cat "$TEST_DIR/stream_ok.version")"
+spdx "$TEST_DIR/sbom/arm64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.4-r0
+run_check stream_disagree 'proxy-{stream}' "" fail "architectures disagree on the version of proxy-{stream}: 3.6.3 and 3.6.4"
+
+write_repos
+run_check missing libcurl "" fail "package libcurl is not in amd64.spdx.json"
+spdx "$TEST_DIR/sbom/amd64.spdx.json" base=1-r0 curl=8.23.0-r4 stack-pkg=1.2.3-r4 stack-doc=1.2.3-r4 proxy-3.6=3.6.3-r2 proxy-3.7=3.7.0-r0
+run_check several 'proxy-{stream}' "" fail "several packages match proxy-{stream} in amd64.spdx.json: proxy-3.6,proxy-3.7"
+
+write_repos
 rm -f "$TEST_DIR/sbom/amd64.spdx.json" "$TEST_DIR/sbom/arm64.spdx.json"
-run_check no_spdx curl "{}" fail "no SPDX SBOM"
+run_check no_spdx curl "" fail "no SPDX SBOM"
 
-write_sboms
-run_check no_revision "" "{}" ok
+write_repos
+run_check no_revision "" "" ok
 [ ! -f "$TEST_DIR/no_revision.version" ] || fail "no revision entry wrote a version"
 
 echo "sbom-check tests passed"

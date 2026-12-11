@@ -2232,7 +2232,7 @@ assert_eq "$(matrix assemble_matrix)" "[]" "trusted push assemble_matrix"
 assert_json "$(out_value "$OUT" apk_auth)" '"\(.identity)"' "abc/def"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .apk_auth] | join(",")' "true"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "gadget") | .apk_auth] | join(",")' "false"
-assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_recipes] | join(",")' "{}"
+
 assert_eq "$(matrix build_matrix)" "[]" "trusted push build_matrix"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .lockfile] | join(",")' ""
 
@@ -2240,7 +2240,7 @@ mkdir -p melange
 printf 'package:\n  name: stack-pkg\n  version: 1.2.3\n  epoch: 4\n' > melange/stack.yaml
 jq '.packages = {"stack": {"config": "melange/stack.yaml", "archs": ["x86_64"]}} | .images.plain.builders.apko.needs_packages = ["stack"]' asm.json > asm-recipe.json
 run_plan asm_recipe asm-recipe.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_REF_TYPE=branch TRUSTED=true
-assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_recipes | fromjson | .stack | "\(.name)|\(.version)"] | join(",")' "stack-pkg|1.2.3-r4"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_packages] | join(",")' "stack"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .revision_sbom] | join(",")' "false"
 
 popd >/dev/null

@@ -1199,26 +1199,6 @@ plan_revision_tags() {
   fi
 }
 
-# Writes $WORK/recipes.json: for each package that has a melange config in the
-# checkout, its APK name and version-release (package.version and package.epoch).
-recipe_versions() {
-  local key cfg info name ver epoch
-  : > "$WORK/recipes.tsv"
-  while IFS=$'\t' read -r key cfg; do
-    [[ -n "$key" && -f "$cfg" ]] || continue
-    info=$(yq -o=json '.package // {}' "$cfg" 2>/dev/null) || continue
-    name=$(jq -r '.name // ""' <<< "$info")
-    ver=$(jq -r '.version // ""' <<< "$info")
-    epoch=$(jq -r '(.epoch // 0) | tostring' <<< "$info")
-    [[ -n "$name" && -n "$ver" ]] || continue
-    printf '%s\t%s\t%s-r%s\n' "$key" "$name" "$ver" "$epoch" >> "$WORK/recipes.tsv"
-  done < <(jq -r '.packages | to_entries[]
-      | [.key, (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end)]
-      | @tsv' "$MODEL")
-  jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: {name: .[1], version: .[2]}})
-      | from_entries' "$WORK/recipes.tsv" > "$WORK/recipes.json"
-}
-
 # True for pull requests that run without an OIDC token: from a fork or
 # opened by Dependabot.
 run_without_oidc() {
@@ -1262,7 +1242,6 @@ main() {
   check_slim_variants
   check_apk_registry
   plan_revision_tags
-  recipe_versions
   local hook_kv
   hook_kv=$(run_hook)
 
@@ -1346,7 +1325,6 @@ main() {
   outputs=$(jq -c -n \
     --slurpfile m "$MODEL" \
     --slurpfile revisions "$WORK/revisions.json" \
-    --slurpfile recipes "$WORK/recipes.json" \
     --argjson images "$images_json" \
     --argjson pkgs "$packages_json" \
     --argjson trusted "$TRUSTED" \
@@ -1501,9 +1479,7 @@ main() {
                       | with_alias(alias_tags_for($alias_on; $i.default_branch_tags; prefix_for($m; $i; "apko"); $v.tag_suffix))
                       | . + {
                           apk_auth: (($v.lockfile == "") and $identity_set),
-                          revision_sbom: (any(($revisions[0] // [])[]; .id == "\($n)-apko\($sfx)" and .version_from_sbom == true)),
-                          needs_recipes: (reduce ($i.builders.apko.needs_packages // [])[] as $p ({};
-                              . + {($p): ($recipes[0][$p] // null)}) | tojson)
+                          revision_sbom: (any(($revisions[0] // [])[]; .id == "\($n)-apko\($sfx)" and .version_from_sbom == true))
                         }
                 ] else [] end)
               + (if $i.builders.docker and $i.builders.docker.mode == "ko" then [{

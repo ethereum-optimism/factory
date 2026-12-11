@@ -5,20 +5,17 @@
 #   SBOM_DIR          directory with one SPDX JSON file per architecture, plus
 #                     sbom-referrers.json, which is ignored.
 #   LEG_ID            publish leg id.
+#   REPOSITORIES      comma-separated APK repository directories staged for the
+#                     leg (stage-packages output). Each holds <arch>/APKINDEX.tar.gz.
+#                     Empty when the leg installs no same-run package.
 #   REVISION_MATRIX   JSON from plan-images revision_matrix (may be "[]").
 #   VERSION_OUT       file that receives the revision version when the leg has a
 #                     revision entry with version_from_sbom true.
-#   NEEDS_RECIPES     JSON object from plan-images: package key to {name,
-#                     version}, where version includes the -r<epoch> of the
-#                     melange recipe. Empty or "{}" checks nothing.
 set -euo pipefail
 
 : "${SBOM_DIR:?}" "${LEG_ID:?}" "${VERSION_OUT:?}"
 REVISION_MATRIX="${REVISION_MATRIX:-[]}"
-NEEDS_RECIPES="${NEEDS_RECIPES:-}"
-if [ -z "$NEEDS_RECIPES" ]; then
-  NEEDS_RECIPES='{}'
-fi
+REPOSITORIES="${REPOSITORIES:-}"
 
 fail() {
   echo "::error::sbom-check $LEG_ID: $1" >&2
@@ -36,20 +33,34 @@ if [ "${#spdx_files[@]}" -eq 0 ]; then
   fail "no SPDX SBOM in $SBOM_DIR"
 fi
 
-# Each recipe package must be in every architecture's SBOM at the recipe version.
-while IFS=$'\t' read -r key name version; do
-  [ -n "$key" ] || continue
-  if [ -z "$name" ] || [ -z "$version" ]; then
-    fail "package $key has no melange recipe in the checkout"
+# Every package staged for this leg must be in every architecture's SBOM at the staged version.
+staged="$(mktemp)"
+trap 'rm -f "$staged"' EXIT
+if [ -n "$REPOSITORIES" ]; then
+  IFS=',' read -ra repos <<< "$REPOSITORIES"
+  for repo in "${repos[@]}"; do
+    [ -n "$repo" ] || continue
+    indexes=("$repo"/*/APKINDEX.tar.gz)
+    [ -f "${indexes[0]}" ] || fail "no APKINDEX.tar.gz under staged repository $repo"
+    for index in "${indexes[@]}"; do
+      tar -xzOf "$index" APKINDEX | awk -F: '/^P:/ {p=substr($0, 3)} /^V:/ {v=substr($0, 3)} /^$/ {if (p != "") print p "\t" v; p=""; v=""} END {if (p != "") print p "\t" v}' >> "$staged"
+    done
+  done
+fi
+
+while IFS=$'\t' read -r name version; do
+  [ -n "$name" ] || continue
+  if [ "$(awk -F'\t' -v n="$name" '$1 == n && $2 != v {print; exit}' v="$version" "$staged")" != "" ]; then
+    fail "staged package $name has more than one version"
   fi
   for file in "${spdx_files[@]}"; do
     found="$(jq -r --arg name "$name" '[.packages[]? | select(.name == $name) | .versionInfo] | unique | join(",")' "$file")"
     if [ "$found" != "$version" ]; then
-      fail "package $name is '${found:-absent}' in $(basename "$file"), but the melange recipe builds $version; a registry package may have replaced the local one"
+      fail "package $name is '${found:-absent}' in $(basename "$file"), but the staged package is $version; a registry package may have replaced the local one"
     fi
   done
-  echo "sbom-check $LEG_ID: $name $version matches the melange recipe in every architecture"
-done < <(jq -r 'to_entries[] | [.key, (.value.name // ""), (.value.version // "")] | @tsv' <<< "$NEEDS_RECIPES")
+  echo "sbom-check $LEG_ID: $name $version matches the staged package in every architecture"
+done < <(sort -u "$staged")
 
 # The revision version is the APK version of the revision package, without -r<N>.
 package="$(jq -r --arg id "$LEG_ID" '[.[] | select(.id == $id and .version_from_sbom == true) | .package][0] // empty' <<< "$REVISION_MATRIX")"

@@ -681,14 +681,14 @@ jobs:
           ldflags: ${{ matrix.ldflags }}
           env: ${{ matrix.env }}
 
-      - name: Check SBOM and recipe versions
-        if: matrix.kind == 'apko' && matrix.apk_auth == true
+      - name: Check SBOM against the staged packages
+        if: matrix.kind == 'apko' && matrix.lockfile == ''
         shell: bash
         env:
           SBOM_DIR: ${{ steps.publish.outputs.sbom_dir }}
           LEG_ID: ${{ matrix.id }}
           REVISION_MATRIX: ${{ needs.plan.outputs.revision_matrix }}
-          NEEDS_RECIPES: ${{ matrix.needs_recipes }}
+          REPOSITORIES: ${{ steps.stage.outputs.repositories }}
           VERSION_OUT: ${{ runner.temp }}/revision-version/${{ matrix.id }}.txt
         run: |
           set -euo pipefail
