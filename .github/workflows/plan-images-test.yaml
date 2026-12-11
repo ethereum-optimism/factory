@@ -74,6 +74,9 @@ jobs:
       - name: Test assemble-image authentication
         run: actions/assemble-image/assemble-image.test.sh
 
+      - name: Test chainctl logout fallback
+        run: actions/install-chainctl/logout.test.sh
+
       - name: Test fetch-apks
         run: python3 -m unittest discover -s actions/fetch-apks -p 'test_*.py' -v
 

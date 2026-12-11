@@ -46,13 +46,13 @@ chmod +x "$WORK/stub"/*
 
 yq -r '.runs.steps[] | select(.name == "Build image with apko") | .run' "$ACTION_DIR/action.yml" > "$WORK/build-step.sh"
 [ -s "$WORK/build-step.sh" ] || fail "build step not found"
-yq -r '.runs.steps[] | select(.name == "Log out of chainctl") | .run' "$ACTION_DIR/action.yml" | grep -q 'chainctl auth logout' \
+yq -r '.runs.steps[] | select(.name == "Log out of chainctl") | .run' "$ACTION_DIR/action.yml" | grep -q 'install-chainctl/logout.sh' \
   || fail "logout step missing"
 
 AUTH="{\"host\":\"$HOST\",\"path_prefix\":\"/org/\",\"redirect_hosts\":[],\"identity\":\"abc/def\"}"
 : > "$WORK/log"
 : > "$WORK/github-output"
-env -i PATH="$WORK/stub:/usr/bin:/bin" STUB_LOG="$WORK/log" TOKEN_FIXTURE="$TOKEN" \
+env -i PATH="$WORK/stub:/usr/bin:/bin" STUB_LOG="$WORK/log" TOKEN_FIXTURE="$TOKEN" CHAINCTL="$WORK/stub/chainctl" \
   GITHUB_ACTION_PATH="$ACTION_DIR" GITHUB_WORKSPACE="$WORK/ws" GITHUB_OUTPUT="$WORK/github-output" \
   ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.invalid/token \
   APKO_SANDBOX=sb:img APKO_BIN=/bin/true APKO_CONFIG=apko/a.yaml APKO_TAG=local/a:smoke \

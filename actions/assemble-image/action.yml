@@ -54,7 +54,10 @@ runs:
       run: bash "${GITHUB_ACTION_PATH}/../build-image/apko-version-check.sh"
 
     - name: Install chainctl
+      id: chainctl
       uses: ./.factory/actions/install-chainctl
+      with:
+        add_to_path: 'false'
 
     - name: Build image with apko
       shell: bash
@@ -66,6 +69,7 @@ runs:
         APKO_REPOSITORIES: ${{ inputs.repositories }}
         APKO_TARBALL_OUT: ${{ inputs.tarball }}
         APK_AUTH: ${{ inputs.apk_auth }}
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
         APKO_BUILD_ROOT: ${{ runner.temp }}
       run: |
         set -euo pipefail
@@ -79,9 +83,9 @@ runs:
           echo "::error::apk_registry.chainguard_identity is set but this run has no OIDC token; the caller must grant id-token: write" >&2
           exit 1
         fi
-        chainctl auth login --identity "$identity"
-        chainctl auth login --identity "$identity" --audience "$host"
-        token="$(chainctl auth token --audience "$host")"
+        "$CHAINCTL" auth login --identity "$identity"
+        "$CHAINCTL" auth login --identity "$identity" --audience "$host"
+        token="$("$CHAINCTL" auth token --audience "$host")"
         if [ -z "$token" ]; then
           echo "::error::chainctl returned no token for $host" >&2
           exit 1
@@ -93,4 +97,6 @@ runs:
     - name: Log out of chainctl
       if: always()
       shell: bash
-      run: chainctl auth logout || true
+      env:
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
+      run: bash "${GITHUB_ACTION_PATH}/../install-chainctl/logout.sh" "$CHAINCTL"

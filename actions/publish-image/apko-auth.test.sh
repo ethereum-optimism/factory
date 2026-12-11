@@ -71,7 +71,7 @@ run_publish() {
   : > "$WORK/$name.log"
   : > "$WORK/$name.out"
   env -i PATH="$WORK/stub:/usr/bin:/bin:$(dirname "$(command -v yq)"):$(dirname "$(command -v jq)")" \
-    STUB_LOG="$WORK/$name.log" STUB_DIR="$WORK/stub" TOKEN_FIXTURE="$TOKEN" \
+    STUB_LOG="$WORK/$name.log" STUB_DIR="$WORK/stub" TOKEN_FIXTURE="$TOKEN" CHAINCTL="$WORK/stub/chainctl" \
     GITHUB_ACTION_PATH="$ACTION_DIR" GITHUB_WORKSPACE="$WORK/ws" GITHUB_OUTPUT="$WORK/$name.out" \
     ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.invalid/token \
     APKO_SANDBOX=sb:img APKO_BIN=/bin/true APKO_CONFIG=apko/a.yaml APKO_TAG="registry.invalid/x:tag" \

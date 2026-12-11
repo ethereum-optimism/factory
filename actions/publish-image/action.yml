@@ -182,8 +182,11 @@ runs:
         driver-opts: network=host
 
     - name: Install chainctl
+      id: chainctl
       if: inputs.kind == 'apko' && inputs.apk_auth != '' && inputs.lockfile == ''
       uses: ./.factory/actions/install-chainctl
+      with:
+        add_to_path: 'false'
 
     - name: Publish with apko
       id: apko
@@ -191,6 +194,7 @@ runs:
       shell: bash
       env:
         APK_AUTH_REQUEST: ${{ inputs.apk_auth && inputs.lockfile == '' && inputs.apk_auth || '' }}
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
         APKO_SANDBOX: ${{ steps.sandbox.outputs.image }}
         APKO_BIN: ${{ steps.apko_bin.outputs.path }}
         APKO_CONFIG: ${{ inputs.config }}
@@ -245,9 +249,9 @@ runs:
             echo "::error::apk_registry.chainguard_identity is set but this run has no OIDC token; the caller must grant id-token: write" >&2
             exit 1
           fi
-          chainctl auth login --identity "$identity"
-          chainctl auth login --identity "$identity" --audience "$host"
-          token="$(chainctl auth token --audience "$host")"
+          "$CHAINCTL" auth login --identity "$identity"
+          "$CHAINCTL" auth login --identity "$identity" --audience "$host"
+          token="$("$CHAINCTL" auth token --audience "$host")"
           if [ -z "$token" ]; then
             echo "::error::chainctl returned no token for $host" >&2
             exit 1
@@ -320,7 +324,9 @@ runs:
     - name: Log out of chainctl
       if: always() && inputs.kind == 'apko' && inputs.apk_auth != '' && inputs.lockfile == ''
       shell: bash
-      run: chainctl auth logout || true
+      env:
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
+      run: bash "${GITHUB_ACTION_PATH}/../install-chainctl/logout.sh" "$CHAINCTL"
 
     - name: Publish with ko
       id: ko
