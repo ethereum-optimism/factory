@@ -17,6 +17,8 @@ set -euo pipefail
 REVISION_MATRIX="${REVISION_MATRIX:-[]}"
 REPOSITORIES="${REPOSITORIES:-}"
 
+APK_JQ='def apk: [.packages[]? as $p | [$p.externalRefs[]? | select(.referenceType == "purl" and ((.referenceLocator // "") | startswith("pkg:apk/")))][0] as $ref | select($ref != null) | ($ref.referenceLocator | split("?")[0] | split("/") | last | split("@")) as $nv | {name: ($nv[0] | ascii_downcase), version: ($nv[1] // $p.versionInfo)}];'
+
 fail() {
   echo "::error::sbom-check $LEG_ID: $1" >&2
   exit 1
@@ -56,7 +58,7 @@ while IFS=$'\t' read -r name version; do
     fail "staged package $name has more than one version"
   fi
   for file in "${spdx_files[@]}"; do
-    found="$(jq -r --arg name "$name" '[.packages[]? | select(.name == $name) | .versionInfo] | unique | join(",")' "$file")"
+    found="$(jq -r --arg name "$name" "$APK_JQ"'[apk[] | select(.name == ($name | ascii_downcase)) | .version] | unique | join(",")' "$file")"
     if [ "$found" != "$version" ]; then
       fail "package $name is '${found:-absent}' in $(basename "$file"), but the staged package is $version; a registry package may have replaced the local one"
     fi
@@ -71,22 +73,22 @@ if [ -z "$package" ]; then
 fi
 
 pattern="$(jq -r -n --arg p "$package" '
-  ($p | split("{stream}")) as $parts
+  ($p | ascii_downcase | split("{stream}")) as $parts
   | if ($parts | length) == 1 then empty
     else "^" + ($parts | map(gsub("(?<c>[.+])"; "\\" + .c)) | join("[0-9]+(\\.[0-9]+)*")) + "$" end')"
 
 version=""
 for file in "${spdx_files[@]}"; do
   if [ -n "$pattern" ]; then
-    names="$(jq -r --arg re "$pattern" '[.packages[]? | select((.name // "") | test($re)) | .name] | unique | join(",")' "$file")"
+    names="$(jq -r --arg re "$pattern" "$APK_JQ"'[apk[] | select(.name | test($re)) | .name] | unique | join(",")' "$file")"
   else
-    names="$(jq -r --arg name "$package" '[.packages[]? | select(.name == $name) | .name] | unique | join(",")' "$file")"
+    names="$(jq -r --arg name "$package" "$APK_JQ"'[apk[] | select(.name == ($name | ascii_downcase)) | .name] | unique | join(",")' "$file")"
   fi
   case "$names" in
     "") fail "package $package is not in $(basename "$file")" ;;
     *,*) fail "several packages match $package in $(basename "$file"): $names" ;;
   esac
-  file_version="$(jq -r --arg name "$names" '[.packages[]? | select(.name == $name) | .versionInfo] | unique | join(",")' "$file")"
+  file_version="$(jq -r --arg name "$names" "$APK_JQ"'[apk[] | select(.name == $name) | .version] | unique | join(",")' "$file")"
   case "$file_version" in
     "") fail "package $names has no version in $(basename "$file")" ;;
     *,*) fail "package $names has different versions in $(basename "$file"): $file_version" ;;
