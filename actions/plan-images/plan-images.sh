@@ -757,10 +757,19 @@ catalog_entries_changed() {
   normalize_document "$base_doc" "$base_model" 2>/dev/null || return 1
   jq -e -n --slurpfile a "$base_model" --slurpfile b "$MODEL" \
     '($a[0] | del(.packages, .images)) == ($b[0] | del(.packages, .images))' >/dev/null || return 1
-  mapfile -t CATALOG_CHANGED_IMAGES < <(jq -r --slurpfile a "$base_model" \
-    '.images | to_entries[] | select(.value != ($a[0].images[.key] // null)) | .key' "$MODEL")
-  mapfile -t CATALOG_CHANGED_PACKAGES < <(jq -r --slurpfile a "$base_model" \
-    '.packages | to_entries[] | select(.value != ($a[0].packages[.key] // null)) | .key' "$MODEL")
+  local changed_images changed_packages entry
+  changed_images=$(jq -r --slurpfile a "$base_model" \
+    '.images | to_entries[] | select(.value != ($a[0].images[.key] // null)) | .key' "$MODEL") || return 1
+  changed_packages=$(jq -r --slurpfile a "$base_model" \
+    '.packages | to_entries[] | select(.value != ($a[0].packages[.key] // null)) | .key' "$MODEL") || return 1
+  CATALOG_CHANGED_IMAGES=()
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] && CATALOG_CHANGED_IMAGES+=("$entry")
+  done <<< "$changed_images"
+  CATALOG_CHANGED_PACKAGES=()
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] && CATALOG_CHANGED_PACKAGES+=("$entry")
+  done <<< "$changed_packages"
   return 0
 }
 
@@ -1026,9 +1035,11 @@ check_apk_registry() {
     def remote: test("^[A-Za-z][A-Za-z0-9+.-]*://");
     def entry: if startswith("@") then (sub("^@[^ ]+ +"; "")) else . end;
     def keyrings($what): .[] | select(type == "string") | select(remote and (allowed | not)) | "\($what) \(.) is not on the apk_registry allowlist";
+    def contents_obj: if (.contents | type) == "object" then .contents else {} end;
+    def list_of($f): (contents_obj[$f]) as $v | if $v == null then [] elif ($v | type) == "array" then $v else [] end;
 JQ
 
-  while IFS=$'\t' read -r kind cfg state; do
+  while IFS=$'\t' read -r kind cfg state image; do
     [[ -n "$cfg" ]] || continue
     if [[ ! -f "$cfg" ]]; then
       failures+=("$kind $cfg: not found in the checkout, so its repositories cannot be checked")
@@ -1038,18 +1049,21 @@ JQ
       failures+=("$kind $cfg: not valid YAML")
       continue
     fi
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && failures+=("$kind $cfg: $line")
-    done < <(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" --arg state "$state" "$url_filter"'
+    if ! out="$(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" --arg state "$state" --arg image "$image" "$url_filter"'
       (if $kind == "apko config" then
          (if has("include") then "include is not allowed with apk_registry" else empty end),
-         ((.contents.repositories // []) + (.contents.build_repositories // [])
+         (if (.contents != null) and ((.contents | type) != "object") then "contents must be a mapping" else empty end),
+         (["repositories", "build_repositories", "runtime_repositories", "keyring"][] as $f
+           | (contents_obj[$f]) as $v
+           | select($v != null and (((($v | type) == "array") and all($v[]; type == "string")) | not))
+           | "image \($image): contents.\($f) must be a list of strings"),
+         ((list_of("repositories") + list_of("build_repositories"))
            | .[] | select(type == "string") | entry as $e
            | select(($e | remote | not) and ($e | startswith("/") | not) and ($e | startswith(".") | not)) | "repository \(.) is neither a URL nor a local path"),
-         ((.contents.repositories // []) + (.contents.build_repositories // [])
-           + (if $state == "unlocked" then (.contents.runtime_repositories // []) else [] end)
+         ((list_of("repositories") + list_of("build_repositories")
+           + (if $state == "unlocked" then list_of("runtime_repositories") else [] end))
            | .[] | select(type == "string") | entry | select(remote and (allowed | not)) | "repository \(.) is not on the apk_registry allowlist"),
-         (.contents.keyring // [] | keyrings("keyring"))
+         (list_of("keyring") | keyrings("keyring"))
        else
          ([.environment.contents.repositories // [], .test.environment.contents.repositories // [],
            (.subpackages // [] | .[] | .test.environment.contents.repositories // [])] | add
@@ -1057,10 +1071,17 @@ JQ
            | "environment repository \(.) is not on the apk_registry allowlist"),
          ([.environment.contents.keyring // [], .test.environment.contents.keyring // [],
            (.subpackages // [] | .[] | .test.environment.contents.keyring // [])] | add | keyrings("environment keyring"))
-       end)' "$WORK/registry-check.json")
+       end)' "$WORK/registry-check.json" 2>&1)"; then
+      failures+=("$kind $cfg (image ${image:-none}): cannot be checked against the allowlist: $out")
+      continue
+    fi
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && failures+=("$kind $cfg: $line")
+    done <<< "$out"
   done < <(jq -r '
-      (.images[] | (.builders.apko.configs // [])[] | ["apko config", .config, (if .lockfile == "" then "unlocked" else "locked" end)]),
-      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end), ""])
+      (.images | to_entries[] | .key as $n | (.value.builders.apko.configs // [])[]
+        | ["apko config", .config, (if .lockfile == "" then "unlocked" else "locked" end), $n]),
+      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end), "", ""])
       | @tsv' "$MODEL" | sort -u)
 
   while IFS= read -r lock; do
@@ -1178,6 +1199,26 @@ plan_revision_tags() {
   fi
 }
 
+# Writes $WORK/recipes.json: for each package that has a melange config in the
+# checkout, its APK name and version-release (package.version and package.epoch).
+recipe_versions() {
+  local key cfg info name ver epoch
+  : > "$WORK/recipes.tsv"
+  while IFS=$'\t' read -r key cfg; do
+    [[ -n "$key" && -f "$cfg" ]] || continue
+    info=$(yq -o=json '.package // {}' "$cfg" 2>/dev/null) || continue
+    name=$(jq -r '.name // ""' <<< "$info")
+    ver=$(jq -r '.version // ""' <<< "$info")
+    epoch=$(jq -r '(.epoch // 0) | tostring' <<< "$info")
+    [[ -n "$name" && -n "$ver" ]] || continue
+    printf '%s\t%s\t%s-r%s\n' "$key" "$name" "$ver" "$epoch" >> "$WORK/recipes.tsv"
+  done < <(jq -r '.packages | to_entries[]
+      | [.key, (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end)]
+      | @tsv' "$MODEL")
+  jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: {name: .[1], version: .[2]}})
+      | from_entries' "$WORK/recipes.tsv" > "$WORK/recipes.json"
+}
+
 # True for pull requests that run without an OIDC token: from a fork or
 # opened by Dependabot.
 run_without_oidc() {
@@ -1221,6 +1262,7 @@ main() {
   check_slim_variants
   check_apk_registry
   plan_revision_tags
+  recipe_versions
   local hook_kv
   hook_kv=$(run_hook)
 
@@ -1304,6 +1346,7 @@ main() {
   outputs=$(jq -c -n \
     --slurpfile m "$MODEL" \
     --slurpfile revisions "$WORK/revisions.json" \
+    --slurpfile recipes "$WORK/recipes.json" \
     --argjson images "$images_json" \
     --argjson pkgs "$packages_json" \
     --argjson trusted "$TRUSTED" \
@@ -1320,6 +1363,7 @@ main() {
     "${JQ_LIB}"'
       $m[0] as $m
       | tag_ctx($sha; $date; ($ref_name | sanitize_ref)) as $ctx
+      | (($m.apk_registry != null) and (($m.apk_registry.chainguard_identity // "") != "")) as $identity_set
       | ([ $pkgs[] as $p
           | $m.packages[$p] as $c
           | (if $trusted then $c.archs else [$c.archs[] | select(. == "x86_64")] end)[] as $arch
@@ -1397,8 +1441,10 @@ main() {
                 ] else [] end)
             ) | .[]
           end
-        ] | map(. + {assembled: (.builder == "apko" and ((.lockfile // "") == "") and ($m.apk_registry != null)
-              and (($m.apk_registry.chainguard_identity // "") != "") and ($trusted | not))})) as $build
+        ] | map(if .builder == "apko" then . + {
+              apk_auth: ((.lockfile // "") == "" and $identity_set),
+              assembled: ((.lockfile // "") == "" and $identity_set and ($trusted | not))
+            } else . end)) as $build
       | ([$build[] | select(.assembled)]) as $assemble
       | ([ if $trusted | not then empty else
             $images[] as $n
@@ -1453,6 +1499,12 @@ main() {
                     } + (if $i.reproducible then {reproducible: true} else {} end)
                       + smoke_fields($v.smoke; $version; (if has_member($i.builders.apko.archs; "amd64") then "amd64" else "" end))
                       | with_alias(alias_tags_for($alias_on; $i.default_branch_tags; prefix_for($m; $i; "apko"); $v.tag_suffix))
+                      | . + {
+                          apk_auth: (($v.lockfile == "") and $identity_set),
+                          revision_sbom: (any(($revisions[0] // [])[]; .id == "\($n)-apko\($sfx)" and .version_from_sbom == true)),
+                          needs_recipes: (reduce ($i.builders.apko.needs_packages // [])[] as $p ({};
+                              . + {($p): ($recipes[0][$p] // null)}) | tojson)
+                        }
                 ] else [] end)
               + (if $i.builders.docker and $i.builders.docker.mode == "ko" then [{
                   id: "\($n)-ko",
@@ -1562,12 +1614,12 @@ main() {
           apk_fetch: ($apk_fetch | tojson),
           has_assemble: (($assemble | length) > 0 | tostring),
           assemble_matrix: ($assemble | tojson),
-          apk_assemble: (if ($assemble | length) == 0 then {} else {
+          apk_auth: (if $identity_set and (([$build[], $publish[]] | any(.builder == "apko" and ((.lockfile // "") == "")))) then {
             host: $m.apk_registry.host,
             path_prefix: $m.apk_registry.path_prefix,
             redirect_hosts: $m.apk_registry.redirect_hosts,
             identity: $m.apk_registry.chainguard_identity
-          } end | tojson),
+          } else {} end | tojson),
           packages_matrix: ($packages | tojson),
           build_matrix: ($build | tojson),
           publish_matrix: ($publish | tojson),

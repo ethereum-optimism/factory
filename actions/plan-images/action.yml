@@ -62,9 +62,9 @@ outputs:
   assemble_matrix:
     description: 'JSON array of the build_matrix legs that are assembled: untrusted apko legs with no lock file under an apk_registry with a chainguard_identity. "[]" otherwise.'
     value: ${{ steps.plan.outputs.assemble_matrix }}
-  apk_assemble:
-    description: 'JSON request for assembling unlocked apko legs: registry host, path prefix, redirect hosts and identity. "{}" when assemble_matrix is empty.'
-    value: ${{ steps.plan.outputs.apk_assemble }}
+  apk_auth:
+    description: 'JSON request for authenticating unlocked apko legs (build, assemble or publish): registry host, path prefix, redirect hosts and identity. "{}" unless the catalog sets chainguard_identity and a planned apko leg has no lock file.'
+    value: ${{ steps.plan.outputs.apk_auth }}
   publish_matrix:
     description: 'JSON array of trusted publish legs: one per docker architecture and one per apko variant.'
     value: ${{ steps.plan.outputs.publish_matrix }}

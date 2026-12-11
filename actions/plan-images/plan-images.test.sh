@@ -514,6 +514,7 @@ assert_json "$(matrix build_matrix)" 'length' '0'
 # catalog_pr <name> <jq filter>: a pull request that edits the base catalog with a jq filter.
 catalog_pr() {
   local name="$1" filter="$2" head_sha
+  shift 2
   git -C "$repo" show "$base_sha:.github/images.json" | jq "$filter" > "$repo/.github/images.json"
   git -C "$repo" add -A
   git -C "$repo" commit -q -m "$name"
@@ -522,7 +523,7 @@ catalog_pr() {
   pushd "$repo" >/dev/null
   run_plan "pr-$name" .github/images.json GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge \
     GITHUB_REF_NAME=1/merge GITHUB_REF_TYPE=branch GITHUB_SHA="$head_sha" \
-    GITHUB_EVENT_PATH="$TEST_DIR/event-$name.json" TRUSTED=false
+    GITHUB_EVENT_PATH="$TEST_DIR/event-$name.json" TRUSTED=false "$@"
   popd >/dev/null
   git -C "$repo" reset -q --hard "$base_sha"
 }
@@ -542,6 +543,64 @@ assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to
 catalog_pr entry-package '.packages.stack.archs = ["x86_64", "aarch64"]'
 assert_eq "$(out_value "$OUT" selected_images)" "gadget" "catalog edit to a package selects its dependent image only"
 assert_json "$(matrix packages_matrix)" '[.[].package] | join(",")' 'stack'
+
+catalog_pr top-shared-paths '.shared_paths = ["go.mod", "other.txt"]'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to shared_paths plans the full catalog"
+catalog_pr top-reproducible '.reproducible = true'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to top-level reproducible plans the full catalog"
+catalog_pr top-tag-template '.tag_template = "{sha}-tpl"'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to top-level tag_template plans the full catalog"
+catalog_pr key-order '{images: .images} + del(.images)'
+assert_eq "$(out_value "$OUT" selected_images)" "" "a catalog edit that only reorders keys selects nothing"
+catalog_pr registry-override '.images.gadget.smoke.commands = ["gadget --help"]' REGISTRY_OVERRIDE=registry.override.invalid/other
+assert_eq "$(out_value "$OUT" selected_images)" "gadget" "the registry input does not turn an entry edit into a full plan"
+
+# A catalog path that the base does not have is a new catalog: the full catalog is planned.
+git -C "$repo" show "$base_sha:.github/images.json" > "$repo/.github/images-new.json"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m new-catalog-path
+new_head=$(git -C "$repo" rev-parse HEAD)
+printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}' "$base_sha" "$new_head" > "$TEST_DIR/event-new-path.json"
+pushd "$repo" >/dev/null
+run_plan pr-new-path .github/images-new.json GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge \
+  GITHUB_REF_NAME=1/merge GITHUB_REF_TYPE=branch GITHUB_SHA="$new_head" \
+  GITHUB_EVENT_PATH="$TEST_DIR/event-new-path.json" TRUSTED=false
+popd >/dev/null
+git -C "$repo" reset -q --hard "$base_sha"
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "a new catalog path with no base file plans the full catalog"
+
+# Legacy v1 catalog: changing one image entry selects only that image.
+legacy_repo="$TEST_DIR/legacy-repo"
+mkdir -p "$legacy_repo/.github" "$legacy_repo/dockonly" "$legacy_repo/other"
+git -C "$legacy_repo" init -q
+git -C "$legacy_repo" config user.email test@example.invalid
+git -C "$legacy_repo" config user.name test
+cat > "$legacy_repo/.github/images.json" <<'JSON'
+{
+  "registry": "registry.example.invalid/images",
+  "images": {
+    "dockonly": {"dockerfile": "Dockerfile", "paths": ["dockonly/**"]},
+    "other": {"dockerfile": "Dockerfile", "paths": ["other/**"]}
+  }
+}
+JSON
+echo base > "$legacy_repo/dockonly/a.txt"
+echo base > "$legacy_repo/other/a.txt"
+git -C "$legacy_repo" add -A
+git -C "$legacy_repo" commit -q -m base
+legacy_base=$(git -C "$legacy_repo" rev-parse HEAD)
+jq '.images.other.build_args = "X=1"' "$legacy_repo/.github/images.json" > "$legacy_repo/.github/images.json.new"
+mv "$legacy_repo/.github/images.json.new" "$legacy_repo/.github/images.json"
+git -C "$legacy_repo" add -A
+git -C "$legacy_repo" commit -q -m legacy-entry
+legacy_head=$(git -C "$legacy_repo" rev-parse HEAD)
+printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}' "$legacy_base" "$legacy_head" > "$TEST_DIR/event-legacy.json"
+pushd "$legacy_repo" >/dev/null
+run_plan pr-legacy-entry .github/images.json GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge \
+  GITHUB_REF_NAME=1/merge GITHUB_REF_TYPE=branch GITHUB_SHA="$legacy_head" \
+  GITHUB_EVENT_PATH="$TEST_DIR/event-legacy.json" TRUSTED=false
+popd >/dev/null
+assert_eq "$(out_value "$OUT" selected_images)" "other" "legacy catalog edit to one image selects only that image"
 
 pr_change unrelated docs/readme.md
 assert_eq "$(out_value "$OUT" selected_images)" "" "unrelated change selects nothing"
@@ -2063,6 +2122,24 @@ printf 'contents:\n  repositories:\n    - "@local https://apk.example.dev/org"\n
 run_plan unlocked_local_forms no-lockfile.json TRUSTED=true
 mv apko/plain.yaml.orig apko/plain.yaml
 
+# Malformed config fields fail the plan, for locked and unlocked configs alike.
+r1_plain() {
+  printf '%b' "$2" > apko/plain.yaml
+  expect_plan_error "$1" no-lockfile.json "$3" TRUSTED=true
+}
+r1_plain r1_repo_scalar 'contents:\n  repositories: https://evil.example.net/org\n' 'image plain: contents.repositories must be a list of strings'
+r1_plain r1_keyring_scalar 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  keyring: https://evil.example.net/k.rsa.pub\n' 'image plain: contents.keyring must be a list of strings'
+r1_plain r1_repo_object 'contents:\n  repositories:\n    - url: https://evil.example.net/org\n' 'image plain: contents.repositories must be a list of strings'
+r1_plain r1_keyring_object 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  keyring:\n    - url: https://evil.example.net/k.rsa.pub\n' 'image plain: contents.keyring must be a list of strings'
+r1_plain r1_runtime_scalar 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  runtime_repositories: https://evil.example.net/org\n' 'image plain: contents.runtime_repositories must be a list of strings'
+r1_plain r1_build_scalar 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  build_repositories: https://evil.example.net/org\n' 'image plain: contents.build_repositories must be a list of strings'
+r1_plain r1_contents_scalar 'contents: https://evil.example.net/org\n' 'contents must be a mapping'
+r1_plain r1_not_yaml 'contents: [\n' 'apko config apko/plain.yaml: not valid YAML'
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/plain.yaml
+set_gadget_raw() { printf '%b' "$1" > apko/gadget.yaml; }
+expect_enforce_error r1_locked_repo_scalar "image gadget: contents.repositories must be a list of strings" \
+  set_gadget_raw 'contents:\n  repositories: https://evil.example.net/org\n'
+
 jq '.images.box = {"builders": {"docker": {}}}' enforce.json > oidc.json
 jq '.images.box = {"builders": {"docker": {}}}' anon.json > oidc-anon.json
 printf '%s' '{"pull_request":{"head":{"repo":{"full_name":"someone/fork"}},"base":{"repo":{"full_name":"org/repo"}}}}' > fork-event.json
@@ -2120,7 +2197,10 @@ assert_eq "$(out_value "$OUT" has_assemble)" "true" "untrusted run with an unloc
 assert_json "$(matrix assemble_matrix)" '[.[].id] | join(",")' "plain-apko"
 assert_json "$(matrix assemble_matrix)" '.[0] | "\(.assembled)|\(.lockfile)|\(.config)|\(.arch)"' "true||apko/plain.yaml|amd64"
 assert_json "$(matrix build_matrix)" '[.[] | "\(.id)=\(.assembled)"] | sort | join(",")' "gadget-apko=false,plain-apko=true"
-assert_json "$(out_value "$OUT" apk_assemble)" '"\(.host)|\(.path_prefix)|\(.identity)"' "apk.example.dev|/org/|abc/def"
+assert_json "$(out_value "$OUT" apk_auth)" '"\(.host)|\(.path_prefix)|\(.identity)"' "apk.example.dev|/org/|abc/def"
+assert_json "$(matrix build_matrix)" '[.[] | select(.id == "plain-apko") | .apk_auth] | join(",")' "true"
+assert_json "$(matrix build_matrix)" '[.[] | select(.id == "gadget-apko") | .apk_auth] | join(",")' "false"
+assert_json "$(matrix assemble_matrix)" '.[0].apk_auth' "true"
 assert_eq "$(out_value "$OUT" has_apk_fetch)" "true" "gadget lock is still fetched"
 
 jq 'del(.apk_registry.chainguard_identity)' asm.json > asm-anon.json
@@ -2136,12 +2216,32 @@ assert_eq "$(matrix build_matrix)" "[]" "fork run drops the unlocked apko leg wi
 grep -q 'Image plain builder apko needs the authenticated APK registry' "$TEST_DIR/asm_fork.log" \
   || fail "fork run skip notice for plain missing"
 
+printf '%s' '{"pull_request":{"head":{"repo":{"full_name":"org/repo"}},"base":{"repo":{"full_name":"org/repo"}}}}' > "$asm_dir/same-event.json"
+run_plan asm_dependabot asm.json "${asm_pr[@]}" TRUSTED=false GITHUB_EVENT_PATH="$asm_dir/same-event.json" GITHUB_ACTOR='dependabot[bot]'
+assert_eq "$(matrix assemble_matrix)" "[]" "a Dependabot pull request gets no assemble legs"
+assert_eq "$(out_value "$OUT" has_assemble)" "false" "a Dependabot pull request has no assemble"
+
+run_plan asm_push asm.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/feature GITHUB_REF_NAME=feature GITHUB_REF_TYPE=branch TRUSTED=false
+assert_json "$(matrix assemble_matrix)" '[.[].id] | join(",")' "plain-apko"
+run_plan asm_merge_group asm.json GITHUB_EVENT_NAME=merge_group GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-1 GITHUB_REF_NAME=gh-readonly-queue/main/pr-1 GITHUB_REF_TYPE=branch TRUSTED=false
+assert_json "$(matrix assemble_matrix)" '[.[].id] | join(",")' "plain-apko"
+
 run_plan asm_trusted asm.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_REF_TYPE=branch TRUSTED=true
 assert_eq "$(out_value "$OUT" has_assemble)" "false" "trusted push assembles nothing"
 assert_eq "$(matrix assemble_matrix)" "[]" "trusted push assemble_matrix"
-assert_eq "$(out_value "$OUT" apk_assemble)" "{}" "trusted push apk_assemble"
+assert_json "$(out_value "$OUT" apk_auth)" '"\(.identity)"' "abc/def"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .apk_auth] | join(",")' "true"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "gadget") | .apk_auth] | join(",")' "false"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_recipes] | join(",")' "{}"
 assert_eq "$(matrix build_matrix)" "[]" "trusted push build_matrix"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .lockfile] | join(",")' ""
+
+mkdir -p melange
+printf 'package:\n  name: stack-pkg\n  version: 1.2.3\n  epoch: 4\n' > melange/stack.yaml
+jq '.packages = {"stack": {"config": "melange/stack.yaml", "archs": ["x86_64"]}} | .images.plain.builders.apko.needs_packages = ["stack"]' asm.json > asm-recipe.json
+run_plan asm_recipe asm-recipe.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_REF_TYPE=branch TRUSTED=true
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_recipes | fromjson | .stack | "\(.name)|\(.version)"] | join(",")' "stack-pkg|1.2.3-r4"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .revision_sbom] | join(",")' "false"
 
 popd >/dev/null
 
