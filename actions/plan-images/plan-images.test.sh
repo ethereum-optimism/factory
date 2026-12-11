@@ -2243,6 +2243,12 @@ run_plan asm_recipe asm-recipe.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .needs_packages] | join(",")' "stack"
 assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .revision_sbom] | join(",")' "false"
 
+jq '.images.plain.revision_tags = {"package": "base"} | del(.apk_registry.chainguard_identity)' asm-recipe.json > asm-revision.json
+run_plan asm_revision_no_identity asm-revision.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_REF_TYPE=branch TRUSTED=true
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | "\(.apk_auth)|\(.revision_sbom)"] | join(",")' "false|true"
+assert_json "$(matrix revision_matrix)" '[.[] | select(.image == "plain") | "\(.package)|\(.version_from_sbom)"] | join(",")' "base|true"
+assert_eq "$(out_value "$OUT" apk_auth)" "{}" "no identity: apk_auth is empty"
+
 popd >/dev/null
 
 # --- Smoke tests and smoke before publish ---------------------------------------------

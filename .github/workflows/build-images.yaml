@@ -682,13 +682,13 @@ jobs:
           env: ${{ matrix.env }}
 
       - name: Check SBOM against the staged packages
-        if: matrix.kind == 'apko' && matrix.lockfile == ''
+        if: matrix.kind == 'apko' && (matrix.revision_sbom == true || matrix.apk_auth == true)
         shell: bash
         env:
           SBOM_DIR: ${{ steps.publish.outputs.sbom_dir }}
           LEG_ID: ${{ matrix.id }}
           REVISION_MATRIX: ${{ needs.plan.outputs.revision_matrix }}
-          REPOSITORIES: ${{ steps.stage.outputs.repositories }}
+          REPOSITORIES: ${{ matrix.apk_auth == true && steps.stage.outputs.repositories || '' }}
           VERSION_OUT: ${{ runner.temp }}/revision-version/${{ matrix.id }}.txt
         run: |
           set -euo pipefail
