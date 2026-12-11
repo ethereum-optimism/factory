@@ -400,6 +400,53 @@ jobs:
           fi
           echo "index revision: $revision"
 
+  build-packages-runners:
+    name: build-packages (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+          - runner: ubuntu-26.04
+            arch: x86_64
+          - runner: ubuntu-26.04-arm
+            arch: aarch64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout factory actions
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          path: .factory
+          persist-credentials: false
+
+      - name: Build selftest-tool
+        uses: ./.factory/actions/build-packages
+        with:
+          package: runner-${{ matrix.runner }}-selftest-tool
+          arch: ${{ matrix.arch }}
+          config: test/fixtures/melange/selftest-tool.yaml
+
+      - name: Reset build outputs
+        run: rm -rf apk-packages apk-stage apk-digests
+
+      - name: Build again in the same job
+        uses: ./.factory/actions/build-packages
+        with:
+          package: runner-${{ matrix.runner }}-selftest-tool-rerun
+          arch: ${{ matrix.arch }}
+          config: test/fixtures/melange/selftest-tool.yaml
+
   reproducible-build:
     name: reproducible build (${{ matrix.run }})
     runs-on: ubuntu-24.04
