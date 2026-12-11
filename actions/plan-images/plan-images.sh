@@ -353,8 +353,6 @@ def validate_image($n; $pkgs):
   | if .revision_tags != null then
       (if .builders.apko == null
          then error("image \($n): revision_tags needs an apko builder") else . end)
-      | (if any(.builders.apko.configs[]; .lockfile == "")
-           then error("image \($n): revision_tags needs a lockfile on every apko config") else . end)
       | (.revision_tags.suffix as $s
          | if any(.builders.apko.configs[]; ($s + .tag_suffix) | test("^[0-9]"))
              then error("image \($n): revision_tags.suffix followed by tag_suffix must not start with a digit") else . end)
@@ -584,6 +582,34 @@ def alias_tags_for($on; $tags; $prefix; $sfx): if $on then ($tags | map($prefix 
 def with_alias($tags): if ($tags | length) > 0 then . + {alias_tags: ($tags | join(","))} else . end;
 JQ
 
+# Writes the version 2 model for the catalog document $1 to $2. Returns non-zero
+# when the document is not a supported catalog.
+normalize_document() {
+  local doc="$1" out="$2" version apko_file
+  version=$(jq -r 'if type == "object" then (.version // 1 | tostring)
+                   else error("catalog must be a JSON object") end' "$doc") || return 1
+  case "$version" in
+    2)
+      jq -c "${JQ_LIB} normalize_v2" "$doc" > "$out" || return 1
+      ;;
+    1)
+      apko_file="$WORK/no-apko.json"
+      echo '{}' > "$apko_file"
+      if [[ -f "$LEGACY_APKO_CONFIG" ]]; then
+        apko_file="$LEGACY_APKO_CONFIG"
+      fi
+      jq -c --slurpfile a "$apko_file" "${JQ_LIB} legacy_to_v2(.; \$a[0]) | normalize_v2" "$doc" > "$out" || return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  if [[ -n "$REGISTRY_OVERRIDE" ]]; then
+    jq -c --arg r "$REGISTRY_OVERRIDE" '.registry = $r' "$out" > "$out.tmp" || return 1
+    mv "$out.tmp" "$out"
+  fi
+}
+
 # Normalize the catalog into the version 2 model at $MODEL.
 normalize_catalog() {
   local doc="$CONFIG" version
@@ -596,29 +622,21 @@ normalize_catalog() {
                    else error("catalog must be a JSON object") end' "$doc")
   case "$version" in
     2)
-      jq -c "${JQ_LIB} normalize_v2" "$doc" > "$MODEL"
       echo "Catalog: version 2 ($CONFIG)"
       ;;
     1)
-      local apko_file="$WORK/no-apko.json"
-      echo '{}' > "$apko_file"
       if [[ -f "$LEGACY_APKO_CONFIG" ]]; then
-        apko_file="$LEGACY_APKO_CONFIG"
         echo "Catalog: legacy v1 $doc merged with $LEGACY_APKO_CONFIG"
       else
         echo "Catalog: legacy v1 $doc"
       fi
-      jq -c --slurpfile a "$apko_file" "${JQ_LIB} legacy_to_v2(.; \$a[0]) | normalize_v2" "$doc" > "$MODEL"
       ;;
     *)
       echo "::error::Unsupported catalog version: $version" >&2
       exit 1
       ;;
   esac
-  if [[ -n "$REGISTRY_OVERRIDE" ]]; then
-    jq -c --arg r "$REGISTRY_OVERRIDE" '.registry = $r' "$MODEL" > "$WORK/model-registry.json"
-    mv "$WORK/model-registry.json" "$MODEL"
-  fi
+  normalize_document "$doc" "$MODEL"
 }
 
 # Run the optional pre-build hook and return its KEY=VALUE pairs as a JSON object.
@@ -723,6 +741,26 @@ compute_changed_files() {
     return 1
   fi
   CHANGED_FILES=$(git diff --name-only "${base}...${head}" 2>/dev/null) || return 1
+  BASE_SHA="$base"
+  return 0
+}
+
+# Compares the catalog at BASE_SHA with the planned model. Returns non-zero when
+# the full catalog must be planned. Otherwise sets CATALOG_CHANGED_IMAGES and
+# CATALOG_CHANGED_PACKAGES to the entries that differ or are new.
+catalog_entries_changed() {
+  local rel="$1" base_doc="$WORK/base-catalog.json" base_model="$WORK/base-model.json"
+  CATALOG_CHANGED_IMAGES=()
+  CATALOG_CHANGED_PACKAGES=()
+  [[ -n "$BASE_SHA" ]] || return 1
+  git show "$BASE_SHA:$rel" > "$base_doc" 2>/dev/null || return 1
+  normalize_document "$base_doc" "$base_model" 2>/dev/null || return 1
+  jq -e -n --slurpfile a "$base_model" --slurpfile b "$MODEL" \
+    '($a[0] | del(.packages, .images)) == ($b[0] | del(.packages, .images))' >/dev/null || return 1
+  mapfile -t CATALOG_CHANGED_IMAGES < <(jq -r --slurpfile a "$base_model" \
+    '.images | to_entries[] | select(.value != ($a[0].images[.key] // null)) | .key' "$MODEL")
+  mapfile -t CATALOG_CHANGED_PACKAGES < <(jq -r --slurpfile a "$base_model" \
+    '.packages | to_entries[] | select(.value != ($a[0].packages[.key] // null)) | .key' "$MODEL")
   return 0
 }
 
@@ -731,6 +769,9 @@ ALL_PACKAGES=()
 SELECT_IMAGES=()
 SELECT_PACKAGES=()
 CHANGED_FILES=""
+BASE_SHA=""
+CATALOG_CHANGED_IMAGES=()
+CATALOG_CHANGED_PACKAGES=()
 IS_RELEASE=false
 VERSION=""
 PUBLISH_TAG="$REF_NAME"
@@ -801,9 +842,12 @@ plan_changed() {
   local pattern file n p cfg pipe
 
   if any_changed_matches "$cfg_rel"; then
-    echo "Catalog changed: planning the full catalog"
-    load_all
-    return 0
+    if ! catalog_entries_changed "$cfg_rel"; then
+      echo "Catalog changed: planning the full catalog"
+      load_all
+      return 0
+    fi
+    echo "Catalog changed: planning only the changed image and package entries"
   fi
   if [[ -f "$LEGACY_APKO_CONFIG" ]] && any_changed_matches "${LEGACY_APKO_CONFIG#./}"; then
     echo "Legacy apko catalog changed: planning the full catalog"
@@ -826,8 +870,14 @@ plan_changed() {
       SELECT_IMAGES+=("$n")
     fi
   done
+  if [[ ${#CATALOG_CHANGED_IMAGES[@]} -gt 0 ]]; then
+    SELECT_IMAGES+=("${CATALOG_CHANGED_IMAGES[@]}")
+  fi
 
   local changed_pkgs=()
+  if [[ ${#CATALOG_CHANGED_PACKAGES[@]} -gt 0 ]]; then
+    changed_pkgs+=("${CATALOG_CHANGED_PACKAGES[@]}")
+  fi
   for p in "${ALL_PACKAGES[@]+"${ALL_PACKAGES[@]}"}"; do
     cfg=$(jq -r --arg p "$p" '.packages[$p].config' "$MODEL")
     if any_changed_matches "$cfg"; then
@@ -978,12 +1028,7 @@ check_apk_registry() {
     def keyrings($what): .[] | select(type == "string") | select(remote and (allowed | not)) | "\($what) \(.) is not on the apk_registry allowlist";
 JQ
 
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && failures+=("$line")
-  done < <(jq -r '.images | to_entries[] | .key as $n | (.value.builders.apko.configs // [])[]
-      | select(.lockfile == "") | "image \($n): apko config \(.config) has no lockfile; every apko config needs one with apk_registry"' "$MODEL")
-
-  while IFS=$'\t' read -r kind cfg; do
+  while IFS=$'\t' read -r kind cfg state; do
     [[ -n "$cfg" ]] || continue
     if [[ ! -f "$cfg" ]]; then
       failures+=("$kind $cfg: not found in the checkout, so its repositories cannot be checked")
@@ -995,13 +1040,14 @@ JQ
     fi
     while IFS= read -r line; do
       [[ -n "$line" ]] && failures+=("$kind $cfg: $line")
-    done < <(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" "$url_filter"'
+    done < <(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" --arg state "$state" "$url_filter"'
       (if $kind == "apko config" then
          (if has("include") then "include is not allowed with apk_registry" else empty end),
          ((.contents.repositories // []) + (.contents.build_repositories // [])
            | .[] | select(type == "string") | entry as $e
            | select(($e | remote | not) and ($e | startswith("/") | not) and ($e | startswith(".") | not)) | "repository \(.) is neither a URL nor a local path"),
          ((.contents.repositories // []) + (.contents.build_repositories // [])
+           + (if $state == "unlocked" then (.contents.runtime_repositories // []) else [] end)
            | .[] | select(type == "string") | entry | select(remote and (allowed | not)) | "repository \(.) is not on the apk_registry allowlist"),
          (.contents.keyring // [] | keyrings("keyring"))
        else
@@ -1013,8 +1059,8 @@ JQ
            (.subpackages // [] | .[] | .test.environment.contents.keyring // [])] | add | keyrings("environment keyring"))
        end)' "$WORK/registry-check.json")
   done < <(jq -r '
-      (.images[] | (.builders.apko.configs // [])[] | ["apko config", .config]),
-      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end)])
+      (.images[] | (.builders.apko.configs // [])[] | ["apko config", .config, (if .lockfile == "" then "unlocked" else "locked" end)]),
+      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end), ""])
       | @tsv' "$MODEL" | sort -u)
 
   while IFS= read -r lock; do
@@ -1067,6 +1113,14 @@ plan_revision_tags() {
         continue
       fi
     fi
+    if [[ -z "$lockfile" ]]; then
+      jq -c -n --arg id "$id" --arg image "$image" --arg registry "$registry" --arg repository "$repository" \
+        --arg package "$package" --arg suffix "$suffix" --arg archs "$archs" \
+        '{id: $id, image: $image, registry: $registry, repository: $repository, lockfile: "",
+          package: $package, suffix: $suffix, archs: $archs, version: "", version_from_sbom: true}' >> "$entries"
+      echo "revision tags: $id package $package version from the SBOM at publish (tags <version>-r<N>${suffix} in $repository)"
+      continue
+    fi
     if [[ ! -f "$lockfile" ]]; then
       failures+=("image $image: lock file $lockfile not found")
       continue
@@ -1100,7 +1154,7 @@ plan_revision_tags() {
     jq -c -n --arg id "$id" --arg image "$image" --arg registry "$registry" --arg repository "$repository" \
       --arg lockfile "$lockfile" --arg package "$package" --arg suffix "$suffix" --arg archs "$archs" --arg version "$version" \
       '{id: $id, image: $image, registry: $registry, repository: $repository, lockfile: $lockfile,
-        package: $package, suffix: $suffix, archs: $archs, version: $version}' >> "$entries"
+        package: $package, suffix: $suffix, archs: $archs, version: $version, version_from_sbom: false}' >> "$entries"
     echo "revision tags: $id package $package version $version (tags ${version}-r<N>${suffix} in $repository)"
   done < <(jq -r "${JQ_LIB}"' . as $m | .images | to_entries[] | .key as $n | .value as $i
       | select($i.revision_tags != null)
@@ -1114,7 +1168,7 @@ plan_revision_tags() {
   jq -c -s '.' "$entries" > "$WORK/revisions.json"
   while IFS= read -r line; do
     [[ -n "$line" ]] && failures+=("$line")
-  done < <(jq -r 'group_by([.repository, .version, .suffix])[] | select(length > 1)
+  done < <(jq -r '[.[] | select(.version_from_sbom | not)] | group_by([.repository, .version, .suffix])[] | select(length > 1)
       | "images \(map(.id) | join(", ")) share repository \(.[0].repository), version \(.[0].version) and suffix \"\(.[0].suffix)\", so their revision tags would collide; set a different revision_tags.suffix on each"' "$WORK/revisions.json")
   if [[ ${#failures[@]} -gt 0 ]]; then
     for line in "${failures[@]}"; do
@@ -1141,7 +1195,7 @@ skip_registry_targets_without_oidc() {
   run_without_oidc || return 0
   for n in "${SELECT_IMAGES[@]+"${SELECT_IMAGES[@]}"}"; do
     [[ -n "$n" ]] || continue
-    if jq -e --arg n "$n" 'any((.images[$n].builders.apko.configs // [])[]; .lockfile != "")' "$MODEL" >/dev/null; then
+    if jq -e --arg n "$n" '(.images[$n].builders.apko.configs // []) | length > 0' "$MODEL" >/dev/null; then
       echo "::notice::Image $n builder apko needs the authenticated APK registry, and this pull request has no OIDC token; skipped"
       jq -c --arg n "$n" 'del(.images[$n].builders.apko)' "$MODEL" > "$WORK/model-oidc.json"
       mv "$WORK/model-oidc.json" "$MODEL"
@@ -1343,7 +1397,9 @@ main() {
                 ] else [] end)
             ) | .[]
           end
-        ]) as $build
+        ] | map(. + {assembled: (.builder == "apko" and ((.lockfile // "") == "") and ($m.apk_registry != null)
+              and (($m.apk_registry.chainguard_identity // "") != "") and ($trusted | not))})) as $build
+      | ([$build[] | select(.assembled)]) as $assemble
       | ([ if $trusted | not then empty else
             $images[] as $n
             | $m.images[$n] as $i
@@ -1504,6 +1560,14 @@ main() {
           has_smoke: (($smoke | length) > 0 | tostring),
           has_apk_fetch: (($locks | length) > 0 | tostring),
           apk_fetch: ($apk_fetch | tojson),
+          has_assemble: (($assemble | length) > 0 | tostring),
+          assemble_matrix: ($assemble | tojson),
+          apk_assemble: (if ($assemble | length) == 0 then {} else {
+            host: $m.apk_registry.host,
+            path_prefix: $m.apk_registry.path_prefix,
+            redirect_hosts: $m.apk_registry.redirect_hosts,
+            identity: $m.apk_registry.chainguard_identity
+          } end | tojson),
           packages_matrix: ($packages | tojson),
           build_matrix: ($build | tojson),
           publish_matrix: ($publish | tojson),
@@ -1544,7 +1608,7 @@ main() {
   fi
 
   jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$outputs" >> "$GITHUB_OUTPUT"
-  jq -r '"selected images: \(.selected_images)\nselected packages: \(.selected_packages)\nbuild legs: \(.build_matrix | fromjson | length)\npackage legs: \(.packages_matrix | fromjson | length)\npublish legs: \(.publish_matrix | fromjson | length)\nmanifest legs: \(.manifest_matrix | fromjson | length)\nsmoke legs: \(.smoke_matrix | fromjson | length)\nlock files to fetch: \(.apk_fetch | fromjson | .lockfiles // [] | length)\nrevision tag entries: \(.revision_matrix | fromjson | length)"' <<< "$outputs"
+  jq -r '"selected images: \(.selected_images)\nselected packages: \(.selected_packages)\nbuild legs: \(.build_matrix | fromjson | length)\nassemble legs: \(.assemble_matrix | fromjson | length)\npackage legs: \(.packages_matrix | fromjson | length)\npublish legs: \(.publish_matrix | fromjson | length)\nmanifest legs: \(.manifest_matrix | fromjson | length)\nsmoke legs: \(.smoke_matrix | fromjson | length)\nlock files to fetch: \(.apk_fetch | fromjson | .lockfiles // [] | length)\nrevision tag entries: \(.revision_matrix | fromjson | length)"' <<< "$outputs"
 }
 
 main

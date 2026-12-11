@@ -508,7 +508,40 @@ assert_eq "$(out_value "$OUT" selected_images)" "gadget" "package config change 
 assert_json "$(matrix packages_matrix)" '[.[].package] | join(",")' 'stack'
 
 pr_change catalog .github/images.json
-assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog change plans the full catalog"
+assert_eq "$(out_value "$OUT" selected_images)" "" "catalog whitespace change selects no entries"
+assert_json "$(matrix build_matrix)" 'length' '0'
+
+# catalog_pr <name> <jq filter>: a pull request that edits the base catalog with a jq filter.
+catalog_pr() {
+  local name="$1" filter="$2" head_sha
+  git -C "$repo" show "$base_sha:.github/images.json" | jq "$filter" > "$repo/.github/images.json"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "$name"
+  head_sha=$(git -C "$repo" rev-parse HEAD)
+  printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}' "$base_sha" "$head_sha" > "$TEST_DIR/event-$name.json"
+  pushd "$repo" >/dev/null
+  run_plan "pr-$name" .github/images.json GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge \
+    GITHUB_REF_NAME=1/merge GITHUB_REF_TYPE=branch GITHUB_SHA="$head_sha" \
+    GITHUB_EVENT_PATH="$TEST_DIR/event-$name.json" TRUSTED=false
+  popd >/dev/null
+  git -C "$repo" reset -q --hard "$base_sha"
+}
+
+catalog_pr entry-one-image '.images.gadget.smoke.commands = ["gadget --help"]'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget" "catalog edit to one image selects only that image"
+
+catalog_pr entry-new-image '.images.extra = {"builders": {"docker": {"dockerfile": "Dockerfile"}}, "paths": ["extra/**"]}'
+assert_eq "$(out_value "$OUT" selected_images)" "extra" "catalog edit adding an image selects only the new image"
+
+catalog_pr entry-removed-image 'del(.images.widget)'
+assert_eq "$(out_value "$OUT" selected_images)" "" "catalog edit removing an image selects nothing"
+
+catalog_pr entry-top-level '.registry = "registry.example.invalid/other"'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to a top-level key plans the full catalog"
+
+catalog_pr entry-package '.packages.stack.archs = ["x86_64", "aarch64"]'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget" "catalog edit to a package selects its dependent image only"
+assert_json "$(matrix packages_matrix)" '[.[].package] | join(",")' 'stack'
 
 pr_change unrelated docs/readme.md
 assert_eq "$(out_value "$OUT" selected_images)" "" "unrelated change selects nothing"
@@ -565,7 +598,7 @@ push_change trusted-shared go.mod true
 assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "default branch push of a shared path plans every image"
 
 push_change trusted-catalog .github/images.json true
-assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "default branch push of the catalog plans every image"
+assert_eq "$(out_value "$OUT" selected_images)" "" "default branch push of a catalog whitespace change selects nothing"
 
 push_change trusted-unrelated docs/readme.md true
 assert_eq "$(out_value "$OUT" selected_images)" "" "default branch push with an unrelated change plans nothing"
@@ -2011,7 +2044,24 @@ run_plan enforce_local_keyring enforce.json TRUSTED=true
 printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/gadget.yaml
 
 jq '.images.plain.builders.apko |= del(.lockfile)' enforce.json > no-lockfile.json
-expect_plan_error enforce_no_lockfile no-lockfile.json "image plain: apko config apko/plain.yaml has no lockfile" TRUSTED=true
+run_plan mixed_locked_unlocked no-lockfile.json TRUSTED=true
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .lockfile] | join(",")' ""
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "gadget") | .lockfile] | join(",")' "apko/gadget.lock.json,apko/gadget-dev.lock.json"
+assert_json "$(out_value "$OUT" apk_fetch)" '.lockfiles | join(",")' "apko/gadget-dev.lock.json,apko/gadget.lock.json,melange/stack.lock.json"
+assert_eq "$(out_value "$OUT" has_publish)" "true" "mixed catalog publishes"
+
+cp apko/plain.yaml apko/plain.yaml.orig
+printf 'contents:\n  repositories:\n    - https://packages.wolfi.dev/os\n' > apko/plain.yaml
+expect_plan_error unlocked_repo_outside no-lockfile.json "repository https://packages.wolfi.dev/os is not on the apk_registry allowlist" TRUSTED=true
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  keyring:\n    - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub\n' > apko/plain.yaml
+expect_plan_error unlocked_keyring_outside no-lockfile.json "keyring https://packages.wolfi.dev/os/wolfi-signing.rsa.pub is not on the apk_registry allowlist" TRUSTED=true
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  runtime_repositories:\n    - https://packages.wolfi.dev/os\n' > apko/plain.yaml
+expect_plan_error unlocked_runtime_outside no-lockfile.json "repository https://packages.wolfi.dev/os is not on the apk_registry allowlist" TRUSTED=true
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  runtime_repositories:\n    - https://packages.wolfi.dev/os\n' > apko/plain.yaml
+run_plan locked_runtime_unchecked enforce.json TRUSTED=true
+printf 'contents:\n  repositories:\n    - "@local https://apk.example.dev/org"\n    - /abs/local/repo\n  packages:\n    - base\n' > apko/plain.yaml
+run_plan unlocked_local_forms no-lockfile.json TRUSTED=true
+mv apko/plain.yaml.orig apko/plain.yaml
 
 jq '.images.box = {"builders": {"docker": {}}}' enforce.json > oidc.json
 jq '.images.box = {"builders": {"docker": {}}}' anon.json > oidc-anon.json
@@ -2040,6 +2090,59 @@ set_env_repo https://packages.wolfi.dev/os
 expect_plan_error enforce_count enforce.json "2 violation" TRUSTED=true
 printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/gadget.yaml
 printf 'package:\n  name: stack\nenvironment:\n  contents:\n    repositories:\n      - https://apk.example.dev/org/\n' > melange/stack.yaml
+popd >/dev/null
+
+# --- Assemble legs for unlocked apko configs ---------------------------------------------
+
+asm_dir="$TEST_DIR/assemble"
+mkdir -p "$asm_dir/apko"
+pushd "$asm_dir" >/dev/null
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/plain.yaml
+cp apko/plain.yaml apko/gadget.yaml
+printf '{"contents":{"packages":[{"name":"base","url":"https://apk.example.dev/org/x86_64/base-1-r0.apk","sha256":"sha256:%s","architecture":"x86_64"}]}}' \
+  "$(printf 'a%.0s' {1..64})" > apko/gadget.lock.json
+cat > asm.json <<'JSON'
+{
+  "version": 2,
+  "registry": "registry.example.invalid/images",
+  "apk_registry": {"host": "apk.example.dev", "path_prefix": "/org/", "chainguard_identity": "abc/def"},
+  "images": {
+    "plain": {"builders": {"apko": {"config": "apko/plain.yaml"}}},
+    "gadget": {"builders": {"apko": {"config": "apko/gadget.yaml", "lockfile": "apko/gadget.lock.json"}}}
+  }
+}
+JSON
+printf '%s' '{"pull_request":{"head":{"repo":{"full_name":"someone/fork"}},"base":{"repo":{"full_name":"org/repo"}}}}' > fork-event.json
+asm_pr=(GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge GITHUB_REF_NAME=1/merge GITHUB_REF_TYPE=branch)
+
+run_plan asm_untrusted asm.json "${asm_pr[@]}" TRUSTED=false
+assert_eq "$(out_value "$OUT" has_assemble)" "true" "untrusted run with an unlocked config has assemble legs"
+assert_json "$(matrix assemble_matrix)" '[.[].id] | join(",")' "plain-apko"
+assert_json "$(matrix assemble_matrix)" '.[0] | "\(.assembled)|\(.lockfile)|\(.config)|\(.arch)"' "true||apko/plain.yaml|amd64"
+assert_json "$(matrix build_matrix)" '[.[] | "\(.id)=\(.assembled)"] | sort | join(",")' "gadget-apko=false,plain-apko=true"
+assert_json "$(out_value "$OUT" apk_assemble)" '"\(.host)|\(.path_prefix)|\(.identity)"' "apk.example.dev|/org/|abc/def"
+assert_eq "$(out_value "$OUT" has_apk_fetch)" "true" "gadget lock is still fetched"
+
+jq 'del(.apk_registry.chainguard_identity)' asm.json > asm-anon.json
+run_plan asm_untrusted_no_identity asm-anon.json "${asm_pr[@]}" TRUSTED=false
+assert_eq "$(out_value "$OUT" has_assemble)" "false" "without a chainguard_identity nothing is assembled"
+assert_eq "$(matrix assemble_matrix)" "[]" "assemble_matrix without a chainguard_identity"
+assert_json "$(matrix build_matrix)" '[.[] | select(.id == "plain-apko") | .assembled] | join(",")' "false"
+
+run_plan asm_fork asm.json "${asm_pr[@]}" TRUSTED=false GITHUB_EVENT_PATH="$asm_dir/fork-event.json"
+assert_eq "$(out_value "$OUT" has_assemble)" "false" "fork run assembles nothing"
+assert_eq "$(matrix assemble_matrix)" "[]" "fork run assemble_matrix"
+assert_eq "$(matrix build_matrix)" "[]" "fork run drops the unlocked apko leg with the locked one"
+grep -q 'Image plain builder apko needs the authenticated APK registry' "$TEST_DIR/asm_fork.log" \
+  || fail "fork run skip notice for plain missing"
+
+run_plan asm_trusted asm.json GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_REF_TYPE=branch TRUSTED=true
+assert_eq "$(out_value "$OUT" has_assemble)" "false" "trusted push assembles nothing"
+assert_eq "$(matrix assemble_matrix)" "[]" "trusted push assemble_matrix"
+assert_eq "$(out_value "$OUT" apk_assemble)" "{}" "trusted push apk_assemble"
+assert_eq "$(matrix build_matrix)" "[]" "trusted push build_matrix"
+assert_json "$(matrix publish_matrix)" '[.[] | select(.image == "plain") | .lockfile] | join(",")' ""
+
 popd >/dev/null
 
 # --- Smoke tests and smoke before publish ---------------------------------------------
@@ -2180,7 +2283,8 @@ assert_json "$rev_matrix" '[.[] | "\(.id)=\(.version)\(.suffix)"] | sort | join(
 assert_json "$rev_matrix" '.[] | select(.image == "geth-v1.17.10") | "\(.registry)|\(.repository)|\(.lockfile)|\(.package)|\(.archs)"' \
   'registry.example.invalid/images|geth|apko/geth.lock.json|op-geth|amd64,arm64'
 assert_json "$rev_matrix" '.[] | select(.image == "curl-v8") | "\(.repository)|\(.package)|\(.suffix)"' 'curl|curl|'
-assert_json "$rev_matrix" '[.[] | keys | join(",")] | unique | join(" ")' 'archs,id,image,lockfile,package,registry,repository,suffix,version'
+assert_json "$rev_matrix" '[.[] | keys | join(",")] | unique | join(" ")' 'archs,id,image,lockfile,package,registry,repository,suffix,version,version_from_sbom'
+assert_json "$rev_matrix" '[.[] | select(.version_from_sbom == false) | .id] | length' '3'
 assert_eq "$(jq -c -n --argjson rev "$rev_matrix" --argjson pub "$(matrix publish_matrix)" '[$rev[].id] - [$pub[].id]')" "[]" "revision ids join the publish ids"
 grep -q -F 'revision tags: geth-v1.17.10-apko package op-geth version 1.17.10_p1 (tags 1.17.10_p1-r<N> in geth)' "$TEST_DIR/rev_trusted.log" \
   || fail "trusted plan does not print the geth version"
@@ -2262,8 +2366,15 @@ expect_plan_error rev_no_recipe_name "$(rev_cat rev_no_recipe_name '.images["get
   'image geth-v1.17.10: melange config melange/extra.yaml has no package.name' TRUSTED=true
 expect_plan_error rev_docker "$(rev_cat rev_docker '.images.widget.revision_tags = {"package": "curl"}')" \
   'image widget: revision_tags needs an apko builder' TRUSTED=true
-expect_plan_error rev_no_lock "$(rev_cat rev_no_lock 'del(.images["curl-v8"].builders.apko.lockfile)')" \
-  'image curl-v8: revision_tags needs a lockfile on every apko config' TRUSTED=true
+run_plan rev_no_lock "$(rev_cat rev_no_lock 'del(.images["curl-v8"].builders.apko.lockfile)')" TRUSTED=true
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "curl-v8") | "\(.package)|\(.version)|\(.version_from_sbom)|\(.lockfile)|\(.suffix)"' 'curl||true||'
+assert_json "$(matrix revision_matrix)" '.[] | select(.image == "geth-v1.17.10") | .version_from_sbom' 'false'
+grep -q -F 'revision tags: curl-v8-apko package curl version from the SBOM at publish' "$TEST_DIR/rev_no_lock.log" \
+  || fail "unlocked revision tags do not say the version is read at publish"
+run_plan rev_no_lock_untrusted "$(rev_cat rev_no_lock_untrusted 'del(.images["curl-v8"].builders.apko.lockfile)')" GITHUB_EVENT_NAME=pull_request TRUSTED=false
+assert_eq "$(matrix revision_matrix)" "[]" "unlocked revision_matrix on an untrusted run"
+expect_plan_error rev_no_lock_no_package "$(rev_cat rev_no_lock_no_package 'del(.images["curl-v8"].builders.apko.lockfile) | .images["curl-v8"].revision_tags = {}')" \
+  'image curl-v8: revision_tags.package is required unless the image needs exactly one package' TRUSTED=true
 expect_plan_error rev_unknown "$(rev_cat rev_unknown '.images["curl-v8"].revision_tags.prefix = "x"')" \
   'image curl-v8: revision_tags: unknown field prefix' TRUSTED=true
 expect_plan_error rev_type "$(rev_cat rev_type '.images["curl-v8"].revision_tags = true')" \
