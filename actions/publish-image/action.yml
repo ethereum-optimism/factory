@@ -63,6 +63,10 @@ inputs:
     description: 'apko kind only, with lockfile: apko cache directory from the apk-cache artifact.'
     required: false
     default: ''
+  apk_auth:
+    description: 'apko kind only, without lockfile: JSON request from plan-images apk_auth (host, path_prefix, redirect_hosts, identity). When set, the Chainguard token is sent only to the apko publish process, and chainctl is logged out before this action returns. Empty for every other leg.'
+    required: false
+    default: ''
   package_digests_dir:
     description: 'apko kind only, with lockfile and repositories: directory of apk-digests files from the package legs. Each package the lock marks local is accepted only with one of these digests.'
     required: false
@@ -131,6 +135,9 @@ outputs:
   sbom_referrers:
     description: 'apko kind only: path to sbom-referrers.json, a JSON array with one {arch, subject_digest, sbom_digest, sbom_manifest_digest, media_type} entry for each SPDX SBOM that apko attached to an architecture manifest in the staging registry. Empty for the other kinds.'
     value: ${{ steps.apko.outputs.sbom_referrers }}
+  sbom_dir:
+    description: 'apko kind only: directory holding the SPDX SBOM files apko wrote for this publish.'
+    value: ${{ steps.apko.outputs.sbom_dir }}
 
 runs:
   using: composite
@@ -174,11 +181,20 @@ runs:
       with:
         driver-opts: network=host
 
+    - name: Install chainctl
+      id: chainctl
+      if: inputs.kind == 'apko' && inputs.apk_auth != '' && inputs.lockfile == ''
+      uses: ./.factory/actions/install-chainctl
+      with:
+        add_to_path: 'false'
+
     - name: Publish with apko
       id: apko
       if: inputs.kind == 'apko'
       shell: bash
       env:
+        APK_AUTH_REQUEST: ${{ inputs.apk_auth && inputs.lockfile == '' && inputs.apk_auth || '' }}
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
         APKO_SANDBOX: ${{ steps.sandbox.outputs.image }}
         APKO_BIN: ${{ steps.apko_bin.outputs.path }}
         APKO_CONFIG: ${{ inputs.config }}
@@ -221,12 +237,43 @@ runs:
           local_packages="$("${GITHUB_ACTION_PATH}/../build-image/local-packages.sh" "$lock_path" "$APKO_DIGESTS_DIR" "$APKO_ARCHS" | paste -sd, -)"
         fi
 
+        auth_args=()
+        if [ -n "${APK_AUTH_REQUEST:-}" ]; then
+          host="$(jq -r '.host // ""' <<< "$APK_AUTH_REQUEST")"
+          identity="$(jq -r '.identity // ""' <<< "$APK_AUTH_REQUEST")"
+          if [ -z "$host" ] || [ -z "$identity" ]; then
+            echo "::error::apk_auth needs host and identity" >&2
+            exit 1
+          fi
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::apk_registry.chainguard_identity is set but this run has no OIDC token; the caller must grant id-token: write" >&2
+            exit 1
+          fi
+          "$CHAINCTL" auth login --identity "$identity"
+          "$CHAINCTL" auth login --identity "$identity" --audience "$host"
+          token="$("$CHAINCTL" auth token --audience "$host")"
+          if [ -z "$token" ]; then
+            echo "::error::chainctl returned no token for $host" >&2
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          export HTTP_AUTH="basic:${host}:user:${token}"
+          export APKO_AUTH_ENABLED=true
+          auth_args=(-e HTTP_AUTH -e APKO_AUTH_ENABLED)
+        fi
+
         read -r -d '' apko_script <<'APKO_EOF' || true
         set -euo pipefail
         export SOURCE_DATE_EPOCH=0
         repos=()
         [[ -n "$APKO_REPOSITORIES" ]] && repos=(-r "$APKO_REPOSITORIES")
         mode_args=(--ignore-signatures)
+        if [[ "${APKO_AUTH_ENABLED:-}" == "true" && -z "$APKO_LOCK_PATH" ]]; then
+          mode_args=()
+          if [[ -n "$APKO_REPOSITORIES" ]]; then
+            mode_args=(--ignore-signatures)
+          fi
+        fi
         if [[ -n "$APKO_LOCK_PATH" ]]; then
           mode_args=(--lockfile "$APKO_LOCK_PATH" --offline --cache-dir "$APKO_CACHE_PATH" --require-strong-checksums)
           if [[ -n "$APKO_LOCAL_PACKAGES" ]]; then
@@ -238,7 +285,7 @@ runs:
         fi
         [[ "$APKO_REPRODUCIBLE" == "true" ]] && mode_args+=(--vcs=false)
         /usr/bin/apko publish \
-          "${mode_args[@]}" \
+          ${mode_args[@]+"${mode_args[@]}"} \
           --arch "$APKO_ARCHS" \
           --attach-sbom \
           --sbom-path "$APKO_OUT_DIR/sbom" \
@@ -259,6 +306,7 @@ runs:
           -e APKO_CACHE_PATH="$cache_dir" \
           -e APKO_LOCAL_PACKAGES="$local_packages" \
           -e APKO_REPRODUCIBLE \
+          ${auth_args[@]+"${auth_args[@]}"} \
           "$APKO_SANDBOX" -c "$apko_script"
 
         ref="$(tail -n 1 "${out_dir}/publish.digest")"
@@ -271,6 +319,14 @@ runs:
         fi
         jq -r '.[] | "attached SBOM \(.sbom_manifest_digest) to \(.arch) manifest \(.subject_digest)"' "$sbom_referrers"
         echo "sbom_referrers=${sbom_referrers}" >> "$GITHUB_OUTPUT"
+        echo "sbom_dir=${out_dir}/sbom" >> "$GITHUB_OUTPUT"
+
+    - name: Log out of chainctl
+      if: always() && inputs.kind == 'apko' && inputs.apk_auth != '' && inputs.lockfile == ''
+      shell: bash
+      env:
+        CHAINCTL: ${{ steps.chainctl.outputs.path }}
+      run: bash "${GITHUB_ACTION_PATH}/../install-chainctl/logout.sh" "$CHAINCTL"
 
     - name: Publish with ko
       id: ko

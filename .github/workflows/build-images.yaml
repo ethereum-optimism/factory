@@ -65,6 +65,9 @@ jobs:
       smoke_matrix: ${{ steps.plan.outputs.smoke_matrix }}
       has_apk_fetch: ${{ steps.plan.outputs.has_apk_fetch }}
       apk_fetch: ${{ steps.plan.outputs.apk_fetch }}
+      has_assemble: ${{ steps.plan.outputs.has_assemble }}
+      assemble_matrix: ${{ steps.plan.outputs.assemble_matrix }}
+      apk_auth: ${{ steps.plan.outputs.apk_auth }}
       has_revision_tags: ${{ steps.plan.outputs.has_revision_tags }}
       revision_matrix: ${{ steps.plan.outputs.revision_matrix }}
     steps:
@@ -271,10 +274,110 @@ jobs:
           apk_cache_dir: ${{ matrix.env_lockfile != '' && format('{0}/apk-cache', runner.temp) || '' }}
           reproducible: ${{ matrix.reproducible || 'false' }}
 
+  assemble:
+    name: assemble (${{ matrix.id }})
+    needs: [plan, packages]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.has_assemble == 'true' && (needs.packages.result == 'success' || needs.packages.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.assemble_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout caller repository
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          persist-credentials: false
+
+      - name: Require the factory pin
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_REPOSITORY: ${{ job.workflow_repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FACTORY_SHA" ] || [ -z "$FACTORY_REPOSITORY" ]; then
+            echo "::error::job.workflow_sha and job.workflow_repository are required to locate the factory actions" >&2
+            exit 1
+          fi
+
+      - name: Checkout factory actions
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory
+          persist-credentials: false
+
+      - name: Verify factory checkout
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git -C .factory rev-parse HEAD)"
+          if [ "$actual" != "$FACTORY_SHA" ]; then
+            echo "::error::factory checkout is $actual, expected $FACTORY_SHA" >&2
+            exit 1
+          fi
+
+      - name: Download package digests
+        if: matrix.lockfile != '' && matrix.needs_packages != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
+        with:
+          pattern: apk-digests-*
+          path: ${{ runner.temp }}/apk-digests
+          merge-multiple: true
+
+      - name: Download APK artifacts
+        if: matrix.needs_packages != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
+        with:
+          pattern: apks-*
+          path: ${{ runner.temp }}/apks
+          merge-multiple: true
+
+      - name: Stage APK repositories
+        id: stage
+        if: matrix.needs_packages != ''
+        uses: ./.factory/actions/stage-packages
+        with:
+          packages: ${{ matrix.needs_packages }}
+          source: ${{ runner.temp }}/apks
+          destination: ${{ runner.temp }}/repos
+
+      - name: Build image with apko
+        id: assemble
+        uses: ./.factory/actions/assemble-image
+        with:
+          image: ${{ matrix.image }}
+          local_ref: ${{ matrix.local_ref }}
+          config: ${{ matrix.config }}
+          repositories: ${{ steps.stage.outputs.repositories }}
+          apk_auth: ${{ needs.plan.outputs.apk_auth }}
+          tarball: ${{ runner.temp }}/assembled/${{ matrix.id }}.tar
+
+      - name: Upload assembled image
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: assembled-${{ matrix.id }}
+          path: ${{ runner.temp }}/assembled/${{ matrix.id }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: build (${{ matrix.image }}, ${{ matrix.builder }})
-    needs: [plan, fetch-apks, packages]
-    if: ${{ always() && needs.plan.outputs.trusted != 'true' && needs.plan.outputs.has_builds == 'true' && (needs.fetch-apks.result == 'success' || needs.fetch-apks.result == 'skipped') && (needs.packages.result == 'success' || needs.packages.result == 'skipped') }}
+    needs: [plan, fetch-apks, packages, assemble]
+    if: ${{ always() && needs.plan.outputs.trusted != 'true' && needs.plan.outputs.has_builds == 'true' && (needs.fetch-apks.result == 'success' || needs.fetch-apks.result == 'skipped') && (needs.packages.result == 'success' || needs.packages.result == 'skipped') && (needs.assemble.result == 'success' || needs.assemble.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -370,8 +473,34 @@ jobs:
         if: matrix.mode == 'ko'
         uses: ./.factory/actions/install-ko
 
+      - name: Download assembled image
+        if: matrix.assembled == true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 10
+        with:
+          name: assembled-${{ matrix.id }}
+          path: ${{ runner.temp }}/assembled
+
+      - name: Load assembled image
+        id: loaded
+        if: matrix.assembled == true
+        shell: bash
+        env:
+          TARBALL: ${{ runner.temp }}/assembled/${{ matrix.id }}.tar
+          LOCAL_REF: ${{ matrix.local_ref }}
+        run: |
+          set -euo pipefail
+          loaded="$(docker load -i "$TARBALL" | sed -n 's/^Loaded image: //p' | tail -n 1)"
+          if [ -z "$loaded" ]; then
+            echo "::error::docker load did not report a loaded image for $LOCAL_REF" >&2
+            exit 1
+          fi
+          docker tag "$loaded" "$LOCAL_REF"
+          echo "image=$LOCAL_REF" >> "$GITHUB_OUTPUT"
+
       - name: Build image
         id: build
+        if: matrix.assembled != true
         uses: ./.factory/actions/build-image
         with:
           builder: ${{ matrix.builder }}
@@ -398,7 +527,7 @@ jobs:
         if: matrix.has_smoke
         uses: ./.factory/actions/smoke-test
         with:
-          image: ${{ steps.build.outputs.image }}
+          image: ${{ steps.build.outputs.image || steps.loaded.outputs.image }}
           arch: amd64
           commands: ${{ matrix.smoke_commands }}
           tests: ${{ matrix.smoke_tests }}
@@ -538,6 +667,7 @@ jobs:
           cache_dir: ${{ matrix.lockfile != '' && format('{0}/apk-cache', runner.temp) || '' }}
           package_digests_dir: ${{ matrix.lockfile != '' && matrix.needs_packages != '' && format('{0}/apk-digests', runner.temp) || '' }}
           reproducible: ${{ matrix.reproducible || 'false' }}
+          apk_auth: ${{ matrix.apk_auth && needs.plan.outputs.apk_auth || '' }}
           arch: ${{ matrix.arch }}
           mode: ${{ matrix.mode }}
           context: ${{ matrix.context }}
@@ -550,6 +680,29 @@ jobs:
           ko_config: ${{ matrix.ko_config }}
           ldflags: ${{ matrix.ldflags }}
           env: ${{ matrix.env }}
+
+      - name: Check SBOM against the staged packages
+        if: matrix.kind == 'apko' && (matrix.revision_sbom == true || matrix.apk_auth == true)
+        shell: bash
+        env:
+          SBOM_DIR: ${{ steps.publish.outputs.sbom_dir }}
+          LEG_ID: ${{ matrix.id }}
+          REVISION_MATRIX: ${{ needs.plan.outputs.revision_matrix }}
+          REPOSITORIES: ${{ matrix.apk_auth == true && steps.stage.outputs.repositories || '' }}
+          VERSION_OUT: ${{ runner.temp }}/revision-version/${{ matrix.id }}.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$VERSION_OUT")"
+          bash .factory/actions/publish-image/sbom-check.sh
+
+      - name: Upload revision version
+        if: matrix.kind == 'apko' && matrix.revision_sbom == true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: revision-version-${{ matrix.id }}
+          path: ${{ runner.temp }}/revision-version/${{ matrix.id }}.txt
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Smoke test staged digest
         if: matrix.has_smoke && matrix.smoke_arch != ''
@@ -956,6 +1109,15 @@ jobs:
           path: ${{ runner.temp }}/smoke-passed
           merge-multiple: true
 
+      - name: Download revision versions
+        if: contains(needs.plan.outputs.revision_matrix, '"version_from_sbom":true')
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        timeout-minutes: 5
+        with:
+          pattern: revision-version-*
+          path: ${{ runner.temp }}/revision-version
+          merge-multiple: true
+
       - name: Tag image revisions
         uses: ./.factory/actions/revision-tag
         with:
@@ -963,6 +1125,7 @@ jobs:
           images: ${{ needs.published.outputs.images }}
           smoke_matrix: ${{ needs.plan.outputs.smoke_matrix }}
           smoke_passed_dir: ${{ runner.temp }}/smoke-passed
+          revision_versions_dir: ${{ runner.temp }}/revision-version
           repository: ${{ github.repository }}
           default_branch: ${{ github.event.repository.default_branch }}
           sha: ${{ github.sha }}
@@ -970,7 +1133,7 @@ jobs:
 
   result:
     name: result
-    needs: [plan, fetch-apks, packages, build, publish, publish-manifest, smoke, published, revision-tags]
+    needs: [plan, fetch-apks, packages, assemble, build, publish, publish-manifest, smoke, published, revision-tags]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -981,6 +1144,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           FETCH_RESULT: ${{ needs.fetch-apks.result }}
           PACKAGES_RESULT: ${{ needs.packages.result }}
+          ASSEMBLE_RESULT: ${{ needs.assemble.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           MANIFEST_RESULT: ${{ needs.publish-manifest.result }}
@@ -995,7 +1159,7 @@ jobs:
           if [ "$PLAN_RESULT" != "success" ]; then
             failures+=("plan: $PLAN_RESULT")
           fi
-          for entry in "fetch-apks:$FETCH_RESULT" "packages:$PACKAGES_RESULT" "build:$BUILD_RESULT" "publish:$PUBLISH_RESULT" \
+          for entry in "fetch-apks:$FETCH_RESULT" "packages:$PACKAGES_RESULT" "assemble:$ASSEMBLE_RESULT" "build:$BUILD_RESULT" "publish:$PUBLISH_RESULT" \
                        "publish-manifest:$MANIFEST_RESULT" "smoke:$SMOKE_RESULT" "published:$PUBLISHED_RESULT" \
                        "revision-tags:$REVISION_TAGS_RESULT"; do
             name="${entry%%:*}"

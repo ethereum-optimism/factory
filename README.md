@@ -69,7 +69,7 @@ The run is either trusted or untrusted, decided once by
   branches. These runs plan only the affected images, build `amd64` images and
   `x86_64` packages on the runner their `runner_profile` selects, and smoke test
   them. They have `contents: read` only and no access to secrets or an OIDC
-  token, except the `fetch-apks` job described below.
+  token, except the `fetch-apks` and `assemble` jobs described below.
 
 A caller that passes `force_untrusted: true` runs as untrusted on every event.
 The input can only lower trust: it never makes an untrusted run publish.
@@ -84,10 +84,25 @@ when `apk_registry.chainguard_identity` is set (chainctl from
 `actions/install-chainctl`, pinned by sha256). It reads lock files as data and
 runs only factory code. See Lock files in the catalog reference.
 
+Lock files are optional when `apk_registry` is set. An apko config without a
+lock file is built from the registry at build time. On untrusted runs the
+`assemble` job builds those images (`actions/assemble-image`) as soon as the
+planner lists them, after the `packages` job, and uploads each image archive as
+an `assembled-<leg>` artifact that the `build` job loads for its smoke test. It
+is the only other job that may hold `id-token: write` outside the `release`
+environment. The Chainguard token is requested in the same step that starts
+apko, is passed only to that apko process, and is logged out before the step
+ends. An apko process gets `--ignore-signatures` only when the config installs
+packages built in the run, since their signatures come from the run rather than
+from the registry; otherwise apko verifies the index signatures with the keyring
+named in the config. Pull requests from forks and Dependabot pull requests get
+no token, so they plan no assemble legs.
+
 The planner is `actions/plan-images`. The step actions are
 `actions/build-packages`, `actions/stage-packages`, `actions/build-image`,
 `actions/smoke-test`, `actions/local-registry`, `actions/publish-image`,
-`actions/promote-image`, and `actions/revision-tag`. Trusted runs build into a local staging registry,
+`actions/promote-image`, `actions/revision-tag`, and `actions/assemble-image`.
+Trusted runs build into a local staging registry,
 smoke test the staged digest, and only then copy that exact digest to the
 registry, verifying it after the copy. Published digests get a build
 provenance attestation. Every image carries its SPDX SBOM in the registry:

@@ -415,7 +415,8 @@ the calling repository. When planned images or packages name lock files, the
 apko cache directory and uploads it as the `apk-cache` artifact. The lock files
 are read as data, and nothing from the calling repository runs in that job.
 
-`apk_registry` is required when any lock file is set. Setting it also turns
+`apk_registry` is required when any lock file is set. Lock files are optional
+with `apk_registry`: an apko config may omit `lockfile`. Setting it also turns
 on an allowlist check in the planner, on every run and for the whole catalog,
 not only the planned images. The plan fails, listing every violation, unless:
 
@@ -424,7 +425,8 @@ not only the planned images. The plan fails, listing every violation, unless:
   an https URL on `host` under `path_prefix`, and no apko config uses `include`;
 - every repository of every melange config's build environment, main test
   environment, and subpackage test environments is a local path or such a URL;
-- every apko config sets `lockfile`;
+- for an apko config without a `lockfile`, every `contents.runtime_repositories`
+  entry is also a local path or such a URL;
 - every keyring URL of every apko config, melange build and test
   environment, and lock file is such a URL (local key paths are allowed);
 - every lock file and environment lock file exists, is not marked
@@ -443,6 +445,15 @@ Fields:
 | `path_prefix` | yes | Path every locked URL must start with, beginning and ending with `/`. Matched by whole path segments. |
 | `chainguard_identity` | no | Chainguard identity the job assumes with its OIDC token. The token is sent only to `host`. Omit it for an anonymous registry. |
 | `redirect_hosts` | no | Hosts the registry may redirect package downloads to, such as blob storage. A leading `*.` matches subdomains only. Default `[]`: redirects off `host` are refused. |
+| `environment_prefixes` | no | `https://` URL prefixes, such as `https://packages.wolfi.dev/os`, that the build environment of a melange package without `env_lockfile` may use for its repositories and keyring. Default `[]`. |
+
+`environment_prefixes` lets an unlocked melange package build its environment from a
+public repository while the registry stays the only source for apko configs and
+for every locked package. A prefix applies only to the `environment` repositories
+and keyrings of a melange config whose package has no `env_lockfile`. It never
+applies to apko configs, and a package with an `env_lockfile` is checked against
+`host` and `path_prefix` alone. Prefixes match whole path segments, as
+`path_prefix` does. A change to `apk_registry` plans the full catalog.
 
 The job fails, listing every problem, when:
 
@@ -457,8 +468,9 @@ The job fails, listing every problem, when:
 Local packages (`local: true`) are skipped. Untrusted runs fetch `x86_64`
 entries only. When `chainguard_identity` is set and a pull request
 runs without an OIDC token (from a fork, or opened by Dependabot), the planner
-skips the apko builders with lock files and the packages with environment lock
-files, with a notice for each, and plans the rest. The plan fails when a lock file is missing from the checkout.
+skips the apko builders and the packages with environment lock files, with a
+notice for each, and plans the rest. Every apko config under `apk_registry`
+reads from the registry, so this covers configs without a lock file too. The plan fails when a lock file is missing from the checkout.
 
 An apko variant with a `lockfile` builds and publishes from the `apk-cache`
 artifact with `apko --lockfile --offline --cache-dir --require-strong-checksums`
@@ -687,8 +699,16 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
   and resolve the same package version need different suffixes, or each would
   count the other's tags as its own revisions.
 
-The image needs an apko builder with a `lockfile` on every config. Docker
-builders get no revision tags.
+The image needs an apko builder. Docker builders get no revision tags.
+
+A config with a `lockfile` gets its version from that lock file when the plan
+runs. A config without a `lockfile` has no version at plan time. Its publish
+leg reads the version from the SPDX SBOM that apko wrote for the same leg: the
+APK version of `package`, without `-r<N>`, must be the same in every
+architecture, or the publish fails. The `revision-tags` job then checks each
+version against the tag rules and refuses to tag two entries that share a
+repository, version and suffix, whether they are locked or unlocked. Nothing is
+tagged for an entry whose version cannot be read.
 
 #### Packages named after a version stream
 
@@ -823,8 +843,23 @@ Untrusted runs:
 - build `x86_64` packages and the amd64 image builds on the runner their
   `runner_profile` selects;
 - run with `contents: read` only, and never reference secrets or an OIDC
-  token, except the `fetch-apks` job, which may request an OIDC token to
-  authenticate to `apk_registry` and runs no code from the calling repository.
+  token, except the `fetch-apks` and `assemble` jobs. Both may request an OIDC
+  token to authenticate to `apk_registry`, and neither runs code from the
+  calling repository.
+
+The `assemble` job builds unlocked apko images (an apko config without a
+`lockfile`) under an `apk_registry` with a `chainguard_identity`. It runs on
+untrusted runs only, after `packages`, with one leg per such image. The leg
+installs chainctl, requests the registry token in the same step that starts
+apko, passes it only to the apko process as `HTTP_AUTH`, and uploads the image
+archive. The `build` job loads that archive and runs the smoke test unchanged.
+A pull request from a fork or a Dependabot pull request has no OIDC token, so the
+planner drops its unlocked apko legs and the `assemble` job does not run.
+
+Signatures: an unlocked apko leg is built with `--ignore-signatures` only when
+its config installs packages from the same run. Without same-run packages apko
+verifies the index signatures against the keyring in the config. A config with a
+lock file keeps its existing arguments.
 
 Trusted runs:
 
@@ -851,6 +886,12 @@ Trusted runs:
   docker architecture on its native runner, and the amd64 image of apko and ko
   builds (an apko or ko build without amd64 is only smoke tested after
   publishing). A failing smoke test publishes nothing for that leg;
+- for an unlocked apko config, check the SPDX SBOMs that apko wrote: every
+  package named in `needs_packages` must be the one the melange recipe builds
+  at the recipe's `version` and `epoch` in every architecture. A registry
+  package that replaced the local one fails the publish. When the image sets
+  `revision_tags` with a package read from the SBOM, the version is taken from
+  the same SBOM (see Revision tags);
 - copy the exact tested digest to the registry with `crane copy`, add the
   tags, copy the `sha256-*` attachment tags (such as the SBOM that ko
   attaches), and fail unless the published manifest and every tag resolve to

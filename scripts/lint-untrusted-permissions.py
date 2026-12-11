@@ -8,12 +8,15 @@ Every job in the build-images workflow must be one of:
 - unprivileged: permissions is exactly {contents: read} (or {} for the result
   job), it has no environment, and neither the job nor any composite action it
   reaches mentions a credential or login primitive;
-- the fetch-apks job: permissions is exactly {contents: read, id-token: write},
-  it has no environment, it uses only the fetch-apks and install-chainctl
-  factory actions plus checkout, upload-artifact and harden-runner, and no run
-  script in the job or those actions executes code from the caller repository.
+- the fetch-apks and assemble jobs: permissions is exactly {contents: read,
+  id-token: write}, they have no environment, they use only their own factory
+  actions plus checkout, upload-artifact, download-artifact and harden-runner,
+  and no run script in the job or those actions executes code from the caller
+  repository.
 
-Only the fetch-apks job may reach the fetch-apks and install-chainctl actions.
+Only the fetch-apks job may reach fetch-apks, and only the fetch-apks, assemble
+and publish jobs may reach install-chainctl or assemble-image (see
+JOB_FACTORY_ALLOWED).
 
 Every job that reaches the smoke-test action must check out the caller
 repository.
@@ -52,9 +55,22 @@ FORBIDDEN_IN_FETCH = [
     "secrets.",
 ]
 FETCH_JOB = "fetch-apks"
-FETCH_PERMISSIONS = {"contents": "read", "id-token": "write"}
+ASSEMBLE_JOB = "assemble"
+RESTRICTED_PERMISSIONS = {"contents": "read", "id-token": "write"}
 FETCH_ACTIONS = {"fetch-apks", "install-chainctl"}
 FETCH_EXTERNAL = ("actions/checkout@", "actions/upload-artifact@", "step-security/harden-runner@")
+ASSEMBLE_ACTIONS = {"assemble-image", "install-chainctl", "install-op-apko", "stage-packages"}
+ASSEMBLE_EXTERNAL = FETCH_EXTERNAL + ("actions/download-artifact@",)
+TOKEN_ACTIONS = {"fetch-apks", "install-chainctl", "assemble-image"}
+TOKEN_ENV_NAMES = ("HTTP_AUTH", "APKO_AUTH_ENABLED")
+FILE_COMMANDS = ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE")
+SCRIPT_REF = re.compile(r"GITHUB_ACTION_PATH\}/((?:\.\./)*[A-Za-z0-9_./-]+\.sh)")
+JOB_FACTORY_ALLOWED = {
+    FETCH_JOB: TOKEN_ACTIONS,
+    ASSEMBLE_JOB: TOKEN_ACTIONS,
+    "publish": {"install-chainctl"},
+    "publish-manifest": {"install-chainctl"},
+}
 FACTORY_ACTION = re.compile(r"^\./\.factory/actions/([A-Za-z0-9_-]+)$")
 INTERPRETER = re.compile(
     r"(?:^|[\s;&|(`])(bash|sh|zsh|python3?|node|perl|ruby|source|eval|make|npm|npx|docker)\b((?:\s+-[A-Za-z]+)*)(?:\s+(\S+))?"
@@ -226,30 +242,32 @@ def uses_values(node):
     return values
 
 
-def check_fetch_uses(where, value, errors):
+def check_restricted_uses(label, where, value, errors, allowed, external):
     if value.startswith("./"):
         match = FACTORY_ACTION.match(value)
         if not match:
-            errors.append(f"{where}: fetch-apks uses a repository action or a path outside .factory: {value}")
-        elif match.group(1) not in FETCH_ACTIONS:
-            errors.append(f"{where}: fetch-apks may only use the {sorted(FETCH_ACTIONS)} factory actions, found {value}")
+            errors.append(f"{where}: {label} uses a repository action or a path outside .factory: {value}")
+        elif match.group(1) not in allowed:
+            errors.append(f"{where}: {label} may only use the {sorted(allowed)} factory actions, found {value}")
         return
-    if value.startswith("docker://") or not value.startswith(FETCH_EXTERNAL):
-        errors.append(f"{where}: fetch-apks may only use {', '.join(FETCH_EXTERNAL)} externally, found {value}")
+    if value.startswith("docker://") or not value.startswith(external):
+        errors.append(f"{where}: {label} may only use {', '.join(external)} externally, found {value}")
 
 
-def check_fetch_job(root, rel, where, job, names, errors):
+def check_restricted_job(root, where, label, job, names, errors, allowed, external):
+    """Checks a job whose steps may hold the Chainguard token: no environment, no secrets,
+    only its own factory actions, and no repository code in any run step it reaches."""
     if job.get("environment") is not None:
-        errors.append(f"{where}: fetch-apks must not declare an environment")
-    if job.get("permissions") != FETCH_PERMISSIONS:
-        errors.append(f"{where}: fetch-apks permissions must be exactly {FETCH_PERMISSIONS}, found {job.get('permissions')}")
+        errors.append(f"{where}: {label} must not declare an environment")
+    if job.get("permissions") != RESTRICTED_PERMISSIONS:
+        errors.append(f"{where}: {label} permissions must be exactly {RESTRICTED_PERMISSIONS}, found {job.get('permissions')}")
     if "secrets." in json.dumps(job, sort_keys=True):
-        errors.append(f"{where}: fetch-apks references secrets")
+        errors.append(f"{where}: {label} references secrets")
     for value in uses_values(job):
-        check_fetch_uses(where, value, errors)
+        check_restricted_uses(label, where, value, errors, allowed, external)
     for script in run_scripts(job):
         for line in repo_code_lines(script):
-            errors.append(f"{where}: fetch-apks run step may execute repository code: {line}")
+            errors.append(f"{where}: {label} run step may execute repository code: {line}")
     for name in sorted(names):
         for path in action_files(root, name) or []:
             arel = os.path.relpath(path, root)
@@ -263,10 +281,19 @@ def check_fetch_job(root, rel, where, job, names, errors):
             document = load_yaml(path)
             walk_uses(document, arel, errors)
             for value in uses_values(document):
-                check_fetch_uses(arel, value, errors)
+                check_restricted_uses(label, arel, value, errors, allowed, external)
+            for script_path in referenced_scripts(path, text):
+                if not os.path.isfile(script_path):
+                    continue
+                srel = os.path.relpath(script_path, root)
+                with open(script_path, encoding="utf-8", errors="replace") as handle:
+                    script_text = handle.read()
+                for token in FORBIDDEN_IN_FETCH:
+                    if token in script_text:
+                        errors.append(f"{where}: script {srel} invoked by {name} references '{token}'")
             for script in run_scripts(document):
                 for line in repo_code_lines(script):
-                    errors.append(f"{arel}: run step reached from fetch-apks may execute repository code: {line}")
+                    errors.append(f"{arel}: run step reached from {label} may execute repository code: {line}")
 
 
 def check_checkout_order(where, job, errors):
@@ -331,6 +358,67 @@ def check_smoke_gates_promote(where, job, errors):
                 )
 
 
+def token_file_command_lines(text):
+    """Return the lines that pass a token variable to a file command such as GITHUB_ENV."""
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if any(name in line for name in TOKEN_ENV_NAMES) and any(cmd in line for cmd in FILE_COMMANDS)
+    ]
+
+
+def referenced_scripts(path, text):
+    """Shell scripts a composite action invokes through ${GITHUB_ACTION_PATH}, resolved to files."""
+    base = os.path.dirname(path)
+    return [os.path.normpath(os.path.join(base, match.group(1))) for match in SCRIPT_REF.finditer(text)]
+
+
+def check_token_file_commands(root, where, job, names, errors):
+    """No job step or action it reaches, nor a script that action invokes, may write a
+    token variable to a file command. The names may appear in scripts (apko-build.sh
+    reads HTTP_AUTH) but never be persisted to the job."""
+    for script in run_scripts(job):
+        for line in token_file_command_lines(script):
+            errors.append(f"{where}: run step writes a token variable to a file command: {line}")
+    for name in sorted(names):
+        for path in action_files(root, name) or []:
+            if not path.endswith((".yml", ".yaml")):
+                continue
+            arel = os.path.relpath(path, root)
+            document = load_yaml(path)
+            scripts = run_scripts(document)
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            for script_path in referenced_scripts(path, text):
+                if not os.path.isfile(script_path):
+                    errors.append(f"{arel}: invokes a script that does not exist: {os.path.relpath(script_path, root)}")
+                    continue
+                with open(script_path, encoding="utf-8", errors="replace") as handle:
+                    script_text = handle.read()
+                for line in token_file_command_lines(script_text):
+                    errors.append(f"{os.path.relpath(script_path, root)}: writes a token variable to a file command: {line}")
+            for script in scripts:
+                for line in token_file_command_lines(script):
+                    errors.append(f"{arel}: run step writes a token variable to a file command: {line}")
+
+
+def check_token_names_outside_allowlist(root, where, job_id, job, names, errors):
+    """Jobs outside JOB_FACTORY_ALLOWED and the actions they reach may not name the token variables."""
+    text = json.dumps(job, sort_keys=True)
+    for token in TOKEN_ENV_NAMES:
+        if token in text:
+            errors.append(f"{where}: job {job_id} references {token}; only the jobs {sorted(JOB_FACTORY_ALLOWED)} may")
+    for name in sorted(names):
+        for path in action_files(root, name) or []:
+            if not path.endswith((".yml", ".yaml")):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                action_text = handle.read()
+            for token in TOKEN_ENV_NAMES:
+                if token in action_text:
+                    errors.append(f"{where}: action {name} reached by job {job_id} references {token} ({os.path.relpath(path, root)})")
+
+
 def check_job_workflow(root, path, errors):
     document = load_yaml(path)
     rel = os.path.relpath(path, root)
@@ -350,12 +438,20 @@ def check_job_workflow(root, path, errors):
         names = reached_actions(root, job, errors)
         check_smoke_caller(where, job, names, errors)
         check_smoke_gates_promote(where, job, errors)
+        check_token_file_commands(root, where, job, names, errors)
+        if job_id not in JOB_FACTORY_ALLOWED:
+            check_token_names_outside_allowlist(root, where, job_id, job, names, errors)
         if job_id == FETCH_JOB:
-            check_fetch_job(root, rel, where, job, names, errors)
+            check_restricted_job(root, where, FETCH_JOB, job, names, errors, FETCH_ACTIONS, FETCH_EXTERNAL)
             walk_uses(job, where, errors)
             continue
-        for name in sorted(names & FETCH_ACTIONS):
-            errors.append(f"{where}: only the fetch-apks job may reach actions/{name}")
+        if job_id == ASSEMBLE_JOB:
+            check_restricted_job(root, where, ASSEMBLE_JOB, job, names, errors, ASSEMBLE_ACTIONS, ASSEMBLE_EXTERNAL)
+            walk_uses(job, where, errors)
+            continue
+        allowed_here = JOB_FACTORY_ALLOWED.get(job_id, set())
+        for name in sorted((names & TOKEN_ACTIONS) - allowed_here):
+            errors.append(f"{where}: only the fetch-apks, assemble or publish job may reach actions/{name}")
         permissions = job.get("permissions")
         environment = job.get("environment")
         condition = str(job.get("if", ""))
