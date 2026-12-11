@@ -62,6 +62,18 @@ jobs:
       - name: Test build-image local package digests
         run: actions/build-image/local-packages.test.sh
 
+      - name: Test build-image apko arguments
+        run: actions/build-image/apko-build.test.sh
+
+      - name: Test publish SBOM checks
+        run: actions/publish-image/sbom-check.test.sh
+
+      - name: Test publish apko authentication
+        run: actions/publish-image/apko-auth.test.sh
+
+      - name: Test assemble-image authentication
+        run: actions/assemble-image/assemble-image.test.sh
+
       - name: Test fetch-apks
         run: python3 -m unittest discover -s actions/fetch-apks -p 'test_*.py' -v
 

@@ -132,8 +132,11 @@ elif name == "fetch_extra_permission":
 elif name == "fetch_environment":
     mutate("  fetch-apks:\n    name: fetch-apks\n", "  fetch-apks:\n    name: fetch-apks\n    environment: release\n")
 elif name == "chainctl_outside_fetch":
-    mutate("      - name: Set up Go for ko\n        if: matrix.mode == 'ko'\n        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6\n        with:\n          go-version-file: ${{ matrix.go_version_file || format('{0}/go.mod', matrix.context) }}\n          cache: false\n\n      - name: Install ko\n        if: matrix.mode == 'ko'\n        uses: ./.factory/actions/install-ko\n\n      - name: Build image\n",
-           "      - name: Install chainctl\n        uses: ./.factory/actions/install-chainctl\n\n      - name: Build image\n")
+    mutate("      - name: Set up Go for ko\n        if: matrix.mode == 'ko'\n        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6\n        with:\n          go-version-file: ${{ matrix.go_version_file || format('{0}/go.mod', matrix.context) }}\n          cache: false\n\n      - name: Install ko\n        if: matrix.mode == 'ko'\n        uses: ./.factory/actions/install-ko\n\n      - name: Download assembled image\n",
+           "      - name: Install chainctl\n        uses: ./.factory/actions/install-chainctl\n\n      - name: Download assembled image\n")
+elif name == "assemble_reaches_smoke":
+    mutate("      - name: Upload assembled image\n",
+           "      - name: Smoke test\n        uses: ./.factory/actions/smoke-test\n        with:\n          image: x\n          arch: amd64\n\n      - name: Upload assembled image\n")
 elif name == "publish_without_artifact_metadata":
     start = text.index("  publish:\n")
     line = "      artifact-metadata: write\n"
@@ -201,7 +204,8 @@ expect_fail fetch_uses_other_factory_action "fetch-apks may only use the"
 expect_fail fetch_action_runs_workspace_script "reached from fetch-apks may execute repository code"
 expect_fail fetch_extra_permission "fetch-apks permissions must be exactly"
 expect_fail fetch_environment "fetch-apks must not declare an environment"
-expect_fail chainctl_outside_fetch "only the fetch-apks job may reach actions/install-chainctl"
+expect_fail chainctl_outside_fetch "only the fetch-apks, assemble or publish job may reach actions/install-chainctl"
+expect_fail assemble_reaches_smoke "assemble may only use the"
 expect_fail publish_without_artifact_metadata "privileged permissions must be"
 expect_fail smoke_with_artifact_metadata "privileged permissions must be"
 expect_fail smoke_after_promote "promote-image step is not preceded by a smoke-test step"
