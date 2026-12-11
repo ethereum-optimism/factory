@@ -101,17 +101,20 @@ def lockfile_path_ok:
 
 def dns_name_re: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$";
 
+def env_prefix_re: "^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[A-Za-z0-9._~-]+)*/?$";
+
 def norm_apk_registry($r):
   if $r == null then null
   elif ($r | type) != "object" then error("apk_registry must be an object")
   else
-    ($r | keys - ["host", "path_prefix", "chainguard_identity", "redirect_hosts"]) as $unknown
+    ($r | keys - ["host", "path_prefix", "chainguard_identity", "redirect_hosts", "environment_prefixes"]) as $unknown
     | if ($unknown | length) > 0 then error("apk_registry: unknown field \($unknown[0])") else . end
     | {
         host: ($r.host // ""),
         path_prefix: ($r.path_prefix // ""),
         chainguard_identity: ($r.chainguard_identity // ""),
-        redirect_hosts: ($r.redirect_hosts // [])
+        redirect_hosts: ($r.redirect_hosts // []),
+        environment_prefixes: ($r.environment_prefixes // [])
       }
     | if (.host | type) != "string" or (.host | test(dns_name_re) | not)
         then error("apk_registry.host must be a lowercase DNS name without scheme, port or path") else . end
@@ -119,6 +122,9 @@ def norm_apk_registry($r):
         then error("apk_registry.path_prefix must start and end with / and use only [A-Za-z0-9._~-] segments") else . end
     | if (.chainguard_identity | type) != "string" or ((.chainguard_identity != "") and (.chainguard_identity | test("^[A-Za-z0-9][A-Za-z0-9/_.-]*$") | not))
         then error("apk_registry.chainguard_identity must be an identity id") else . end
+    | if (.environment_prefixes | type) != "array" or any(.environment_prefixes[]; (type != "string") or (test(env_prefix_re) | not) or contains(".."))
+        then error("apk_registry.environment_prefixes must be an array of https URL prefixes with a host, and no userinfo, query, fragment or ..") else . end
+    | .environment_prefixes |= map(if endswith("/") then . else . + "/" end)
     | if (.redirect_hosts | type) != "array" or any(.redirect_hosts[]; (type != "string") or ((ltrimstr("*.")) | test(dns_name_re) | not))
         then error("apk_registry.redirect_hosts must be an array of lowercase DNS names, each optionally starting with *.") else . end
   end;
@@ -1027,6 +1033,8 @@ check_apk_registry() {
   fi
   host=$(jq -r '.apk_registry.host' "$MODEL")
   prefix=$(jq -r '.apk_registry.path_prefix' "$MODEL")
+  local envp
+  envp=$(jq -c '.apk_registry.environment_prefixes // []' "$MODEL")
   local url_filter
   read -r -d '' url_filter <<'JQ' || true
     def allowed: test("^https://[^/]+/") and (sub("^https://"; "") | split("/")[0] == $host)
@@ -1037,6 +1045,15 @@ check_apk_registry() {
     def keyrings($what): .[] | select(type == "string") | select(remote and (allowed | not)) | "\($what) \(.) is not on the apk_registry allowlist";
     def contents_obj: if (.contents | type) == "object" then .contents else {} end;
     def list_of($f): (contents_obj[$f]) as $v | if $v == null then [] elif ($v | type) == "array" then $v else [] end;
+    def under($u; $p):
+      ($p | sub("^https://"; "")) as $pr
+      | ($pr | split("/")[0]) as $ph
+      | (($u | sub("^https://"; "")) | split("/")[0]) as $uh
+      | ($pr | sub("^[^/]+"; "")) as $pp
+      | ($u | sub("^https://[^/]+"; "") + "/") as $up
+      | ($u | test("^https://[^/]+/")) and $uh == $ph and ($up | startswith($pp))
+        and ($u | test("[?#\\\\]|%2[eEfF]|%5[cC]|/\\.\\.?(/|$)|^https://[^/]*[@:]") | not);
+    def env_ok: . as $u | allowed or any($envp[]; under($u; .));
 JQ
 
   while IFS=$'\t' read -r kind cfg state image; do
@@ -1049,7 +1066,7 @@ JQ
       failures+=("$kind $cfg: not valid YAML")
       continue
     fi
-    if ! out="$(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" --arg state "$state" --arg image "$image" "$url_filter"'
+    if ! out="$(jq -r --arg host "$host" --arg prefix "$prefix" --arg kind "$kind" --arg state "$state" --arg image "$image" --argjson envp "$envp" "$url_filter"'
       (if $kind == "apko config" then
          (if has("include") then "include is not allowed with apk_registry" else empty end),
          (if (.contents != null) and ((.contents | type) != "object") then "contents must be a mapping" else empty end),
@@ -1067,10 +1084,12 @@ JQ
        else
          ([.environment.contents.repositories // [], .test.environment.contents.repositories // [],
            (.subpackages // [] | .[] | .test.environment.contents.repositories // [])] | add
-           | .[] | select(type == "string") | entry | select(remote and (allowed | not))
+           | .[] | select(type == "string") | entry | select(remote and (if $state == "unlocked" then (env_ok | not) else (allowed | not) end))
            | "environment repository \(.) is not on the apk_registry allowlist"),
          ([.environment.contents.keyring // [], .test.environment.contents.keyring // [],
-           (.subpackages // [] | .[] | .test.environment.contents.keyring // [])] | add | keyrings("environment keyring"))
+           (.subpackages // [] | .[] | .test.environment.contents.keyring // [])] | add
+           | .[] | select(type == "string") | select(remote and (if $state == "unlocked" then (env_ok | not) else (allowed | not) end))
+           | "environment keyring \(.) is not on the apk_registry allowlist")
        end)' "$WORK/registry-check.json" 2>&1)"; then
       failures+=("$kind $cfg (image ${image:-none}): cannot be checked against the allowlist: $out")
       continue
@@ -1081,7 +1100,7 @@ JQ
   done < <(jq -r '
       (.images | to_entries[] | .key as $n | (.value.builders.apko.configs // [])[]
         | ["apko config", .config, (if .lockfile == "" then "unlocked" else "locked" end), $n]),
-      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end), "", ""])
+      (.packages | to_entries[] | ["melange config", (if .value.source != null and .value.source.root then (.value.source.path + "/" + .value.config) else .value.config end), (if .value.env_lockfile == "" then "unlocked" else "locked" end), ""])
       | @tsv' "$MODEL" | sort -u)
 
   while IFS= read -r lock; do

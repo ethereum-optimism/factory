@@ -544,6 +544,14 @@ catalog_pr entry-package '.packages.stack.archs = ["x86_64", "aarch64"]'
 assert_eq "$(out_value "$OUT" selected_images)" "gadget" "catalog edit to a package selects its dependent image only"
 assert_json "$(matrix packages_matrix)" '[.[].package] | join(",")' 'stack'
 
+# An apk_registry edit is a top-level change: it plans the full catalog. The apko and melange
+# files it needs exist only in the pull request commit.
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > "$repo/apko/gadget.yaml"
+cp "$repo/apko/gadget.yaml" "$repo/apko/gadget-dev.yaml"
+printf 'package:\n  name: stack\n' > "$repo/melange/stack.yaml"
+catalog_pr apk-registry '.apk_registry = {"host": "apk.example.dev", "path_prefix": "/org/", "environment_prefixes": ["https://packages.wolfi.dev/os"]}'
+assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "a change to apk_registry plans the full catalog"
+
 catalog_pr top-shared-paths '.shared_paths = ["go.mod", "other.txt"]'
 assert_eq "$(out_value "$OUT" selected_images)" "gadget,widget" "catalog edit to shared_paths plans the full catalog"
 catalog_pr top-reproducible '.reproducible = true'
@@ -2139,6 +2147,30 @@ printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  package
 set_gadget_raw() { printf '%b' "$1" > apko/gadget.yaml; }
 expect_enforce_error r1_locked_repo_scalar "image gadget: contents.repositories must be a list of strings" \
   set_gadget_raw 'contents:\n  repositories: https://evil.example.net/org\n'
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/gadget.yaml
+
+# environment_prefixes: public Wolfi for the build environment of packages without an env_lockfile.
+jq '.apk_registry.environment_prefixes = ["https://packages.wolfi.dev/os"] | .packages.stack.env_lockfile = ""' enforce.json > env-public.json
+jq '.apk_registry.environment_prefixes = ["https://packages.wolfi.dev/os"]' enforce.json > env-locked.json
+jq '.images.plain.builders.apko |= del(.lockfile)' env-public.json > env-public-plain.json
+PUB_ENV='package:\n  name: stack\nenvironment:\n  contents:\n    repositories:\n      - https://packages.wolfi.dev/os\n    keyring:\n      - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub\n'
+printf '%b' "$PUB_ENV" > melange/stack.yaml
+run_plan env_public_allowed env-public.json TRUSTED=true
+expect_plan_error env_locked_rejected env-locked.json "environment repository https://packages.wolfi.dev/os is not on the apk_registry allowlist" TRUSTED=true
+expect_plan_error env_keyring_locked_rejected env-locked.json "environment keyring https://packages.wolfi.dev/os/wolfi-signing.rsa.pub is not on the apk_registry allowlist" TRUSTED=true
+printf 'contents:\n  repositories:\n    - https://packages.wolfi.dev/os\n' > apko/gadget.yaml
+expect_plan_error env_apko_still_rejected env-public.json "repository https://packages.wolfi.dev/os is not on the apk_registry allowlist" TRUSTED=true
+printf 'contents:\n  repositories:\n    - https://apk.example.dev/org\n  packages:\n    - base\n' > apko/gadget.yaml
+printf 'package:\n  name: stack\nenvironment:\n  contents:\n    repositories:\n      - https://packages.wolfi.dev/os.evil/\n' > melange/stack.yaml
+expect_plan_error env_lookalike_rejected env-public.json "environment repository https://packages.wolfi.dev/os.evil/ is not on the apk_registry allowlist" TRUSTED=true
+printf 'package:\n  name: stack\nenvironment:\n  contents:\n    repositories:\n      - https://u@packages.wolfi.dev/os/\n' > melange/stack.yaml
+expect_plan_error env_userinfo_rejected env-public.json "environment repository https://u@packages.wolfi.dev/os/ is not on the apk_registry allowlist" TRUSTED=true
+printf '%b' "$PUB_ENV" > melange/stack.yaml
+for bad in 'http://packages.wolfi.dev/os' 'https://u@packages.wolfi.dev/os' 'https:///os' 'https://packages.wolfi.dev/os?x=1' 'https://packages.wolfi.dev/../os'; do
+  jq --arg bad "$bad" '.apk_registry.environment_prefixes = [$bad]' env-public.json > env-bad.json
+  expect_plan_error "env_bad_$(printf '%s' "$bad" | cksum | cut -d' ' -f1)" env-bad.json "apk_registry.environment_prefixes must be an array of https URL prefixes" TRUSTED=true
+done
+printf 'package:\n  name: stack\nenvironment:\n  contents:\n    repositories:\n      - https://apk.example.dev/org/\n' > melange/stack.yaml
 
 jq '.images.box = {"builders": {"docker": {}}}' enforce.json > oidc.json
 jq '.images.box = {"builders": {"docker": {}}}' anon.json > oidc-anon.json

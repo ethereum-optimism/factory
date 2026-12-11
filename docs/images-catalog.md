@@ -445,6 +445,15 @@ Fields:
 | `path_prefix` | yes | Path every locked URL must start with, beginning and ending with `/`. Matched by whole path segments. |
 | `chainguard_identity` | no | Chainguard identity the job assumes with its OIDC token. The token is sent only to `host`. Omit it for an anonymous registry. |
 | `redirect_hosts` | no | Hosts the registry may redirect package downloads to, such as blob storage. A leading `*.` matches subdomains only. Default `[]`: redirects off `host` are refused. |
+| `environment_prefixes` | no | `https://` URL prefixes, such as `https://packages.wolfi.dev/os`, that the build environment of a melange package without `env_lockfile` may use for its repositories and keyring. Default `[]`. |
+
+`environment_prefixes` lets an unlocked melange package build its environment from a
+public repository while the registry stays the only source for apko configs and
+for every locked package. A prefix applies only to the `environment` repositories
+and keyrings of a melange config whose package has no `env_lockfile`. It never
+applies to apko configs, and a package with an `env_lockfile` is checked against
+`host` and `path_prefix` alone. Prefixes match whole path segments, as
+`path_prefix` does. A change to `apk_registry` plans the full catalog.
 
 The job fails, listing every problem, when:
 
