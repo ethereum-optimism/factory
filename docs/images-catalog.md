@@ -693,9 +693,13 @@ Both keys are optional, and the presence of `revision_tags` opts the image in:
 The image needs an apko builder. Docker builders get no revision tags.
 
 A config with a `lockfile` gets its version from that lock file when the plan
-runs. A config without a `lockfile` has no version at plan time, so its
-version is read at publish time, from the SBOM of the published image. The
-plan does not check the tags of such a config for validity or collisions.
+runs. A config without a `lockfile` has no version at plan time. Its publish
+leg reads the version from the SPDX SBOM that apko wrote for the same leg: the
+APK version of `package`, without `-r<N>`, must be the same in every
+architecture, or the publish fails. The `revision-tags` job then checks each
+version against the tag rules and refuses to tag two entries that share a
+repository, version and suffix, whether they are locked or unlocked. Nothing is
+tagged for an entry whose version cannot be read.
 
 #### Packages named after a version stream
 
@@ -830,8 +834,23 @@ Untrusted runs:
 - build `x86_64` packages and the amd64 image builds on the runner their
   `runner_profile` selects;
 - run with `contents: read` only, and never reference secrets or an OIDC
-  token, except the `fetch-apks` job, which may request an OIDC token to
-  authenticate to `apk_registry` and runs no code from the calling repository.
+  token, except the `fetch-apks` and `assemble` jobs. Both may request an OIDC
+  token to authenticate to `apk_registry`, and neither runs code from the
+  calling repository.
+
+The `assemble` job builds unlocked apko images (an apko config without a
+`lockfile`) under an `apk_registry` with a `chainguard_identity`. It runs on
+untrusted runs only, after `packages`, with one leg per such image. The leg
+installs chainctl, requests the registry token in the same step that starts
+apko, passes it only to the apko process as `HTTP_AUTH`, and uploads the image
+archive. The `build` job loads that archive and runs the smoke test unchanged.
+A pull request from a fork or a Dependabot pull request has no OIDC token, so the
+planner drops its unlocked apko legs and the `assemble` job does not run.
+
+Signatures: an unlocked apko leg is built with `--ignore-signatures` only when
+its config installs packages from the same run. Without same-run packages apko
+verifies the index signatures against the keyring in the config. A config with a
+lock file keeps its existing arguments.
 
 Trusted runs:
 
@@ -858,6 +877,12 @@ Trusted runs:
   docker architecture on its native runner, and the amd64 image of apko and ko
   builds (an apko or ko build without amd64 is only smoke tested after
   publishing). A failing smoke test publishes nothing for that leg;
+- for an unlocked apko config, check the SPDX SBOMs that apko wrote: every
+  package named in `needs_packages` must be the one the melange recipe builds
+  at the recipe's `version` and `epoch` in every architecture. A registry
+  package that replaced the local one fails the publish. When the image sets
+  `revision_tags` with a package read from the SBOM, the version is taken from
+  the same SBOM (see Revision tags);
 - copy the exact tested digest to the registry with `crane copy`, add the
   tags, copy the `sha256-*` attachment tags (such as the SBOM that ko
   attaches), and fail unless the published manifest and every tag resolve to
