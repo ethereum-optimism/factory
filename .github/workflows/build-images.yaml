@@ -38,6 +38,16 @@ on:
         required: false
         type: boolean
         default: false
+      source_artifact:
+        description: 'Name of a same-run artifact downloaded into the source directory of every package build before the build. Packages only. Empty disables it.'
+        required: false
+        type: string
+        default: ''
+      source_artifact_sha256:
+        description: 'Expected sha256 of the single file in source_artifact. Empty skips the check.'
+        required: false
+        type: string
+        default: ''
     outputs:
       published:
         description: 'JSON array of the images this run published, one entry per apko or ko variant and docker manifest list: {id, image, name, ref, digest}. name is <registry>/<repository>, ref is name:<commit tag>, and digest is the published sha256 digest. Empty on untrusted runs, [] when a trusted run published nothing.'
@@ -273,6 +283,8 @@ jobs:
           env_lockfile: ${{ matrix.env_lockfile }}
           apk_cache_dir: ${{ matrix.env_lockfile != '' && format('{0}/apk-cache', runner.temp) || '' }}
           reproducible: ${{ matrix.reproducible || 'false' }}
+          source_artifact: ${{ inputs.source_artifact }}
+          source_artifact_sha256: ${{ inputs.source_artifact_sha256 }}
 
   assemble:
     name: assemble (${{ matrix.id }})

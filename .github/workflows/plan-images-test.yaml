@@ -56,6 +56,9 @@ jobs:
       - name: Test build-packages free disk script
         run: actions/build-packages/free-disk.test.sh
 
+      - name: Test build-packages source artifact script
+        run: actions/build-packages/source-artifact.test.sh
+
       - name: Test publish-image bake overrides
         run: actions/publish-image/publish-image.test.sh
 

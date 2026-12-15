@@ -58,6 +58,10 @@ environment named `release` in the calling repository, and it authenticates
 through the `github-release` workload identity provider, which accepts only jobs
 that run in that environment. Require the `result` job as the status check.
 
+Package builds can receive one file from the same run through the optional
+`source_artifact` and `source_artifact_sha256` inputs. See
+[docs/images-catalog.md](docs/images-catalog.md#source-artifact-for-package-builds).
+
 The run is either trusted or untrusted, decided once by
 `actions/fork-context`:
 

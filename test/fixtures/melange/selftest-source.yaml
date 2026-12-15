@@ -1,0 +1,25 @@
+package:
+  name: selftest-source
+  version: 1.0.0
+  epoch: 0
+  description: Fixture package that reads the source artifact inside the build
+  copyright:
+    - license: MIT
+
+environment:
+  contents:
+    repositories:
+      - https://packages.wolfi.dev/os
+    keyring:
+      - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+    packages:
+      - wolfi-baselayout
+      - busybox
+
+pipeline:
+  - runs: |
+      set -e
+      test -f /home/build/.source-artifact/source-artifact-fixture.txt
+      grep -qx 'source artifact fixture' /home/build/.source-artifact/source-artifact-fixture.txt
+      mkdir -p "${{targets.destdir}}/usr/share/selftest-source"
+      cp /home/build/.source-artifact/source-artifact-fixture.txt "${{targets.destdir}}/usr/share/selftest-source/"
