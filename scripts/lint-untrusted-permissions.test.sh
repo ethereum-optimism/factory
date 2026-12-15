@@ -180,6 +180,9 @@ elif name == "token_script_forbidden_token":
     script = f"{root}/actions/build-image/apko-build.sh"
     content = open(script, encoding="utf-8").read()
     open(script, "w", encoding="utf-8").write(content + "gcloud auth print-access-token\n")
+elif name == "source_artifact_outside_packages":
+    mutate("          PLAN_RESULT: ${{ needs.plan.result }}\n",
+           "          PLAN_RESULT: ${{ needs.plan.result }}\n          SOURCE: ${{ inputs.source_artifact }}\n")
 elif name == "token_file_command_script":
     script = f"{root}/actions/build-image/apko-build.sh"
     content = open(script, encoding="utf-8").read()
@@ -234,5 +237,6 @@ expect_fail smoke_continue_on_error "smoke-test step must not set continue-on-er
 expect_fail smoke_if_changed "smoke-test step if must be exactly"
 expect_fail promote_if_always "promote-image step if must not contain always()"
 expect_fail promote_continue_on_error "promote-image step must not set continue-on-error"
+expect_fail source_artifact_outside_packages "only the packages job may reference inputs.source_artifact"
 
 echo "lint self-tests passed"

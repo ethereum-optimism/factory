@@ -205,6 +205,21 @@
       "archs": [
         "x86_64"
       ]
+    },
+    "selftest-source": {
+      "config": "test/fixtures/melange/selftest-source.yaml",
+      "archs": [
+        "x86_64"
+      ]
+    },
+    "selftest-source-path": {
+      "config": "test/fixtures/melange/selftest-source-path.yaml",
+      "archs": [
+        "x86_64"
+      ],
+      "source": {
+        "path": "test/fixtures/melange/checkout"
+      }
     }
   }
 }

@@ -91,6 +91,17 @@ inputs:
       .apk files.
     required: false
     default: 'false'
+  source_artifact:
+    description: >
+      Name of a same-run artifact holding exactly one file, downloaded into
+      .source-artifact inside the source directory before the build. Empty
+      disables it.
+    required: false
+    default: ''
+  source_artifact_sha256:
+    description: 'Expected sha256 of the file in source_artifact. Empty skips the check.'
+    required: false
+    default: ''
 
 outputs:
   digests:
@@ -119,6 +130,32 @@ runs:
         path: ${{ inputs.source_path }}
         submodules: ${{ inputs.source_submodules }}
         persist-credentials: false
+
+    - name: Check source artifact name
+      if: inputs.source_artifact != ''
+      shell: bash
+      env:
+        SOURCE_ARTIFACT: ${{ inputs.source_artifact }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/source-artifact.sh" check-name "$SOURCE_ARTIFACT"
+
+    - name: Download source artifact
+      if: inputs.source_artifact != ''
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      with:
+        name: ${{ inputs.source_artifact }}
+        path: ${{ github.workspace }}/${{ inputs.source_path }}/.source-artifact
+
+    - name: Verify source artifact
+      if: inputs.source_artifact_sha256 != ''
+      shell: bash
+      env:
+        SOURCE_PATH: ${{ inputs.source_path }}
+        EXPECTED_SHA256: ${{ inputs.source_artifact_sha256 }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/source-artifact.sh" verify "${GITHUB_WORKSPACE}/${SOURCE_PATH}/.source-artifact" "$EXPECTED_SHA256"
 
     - name: Resolve build directory
       id: build_root

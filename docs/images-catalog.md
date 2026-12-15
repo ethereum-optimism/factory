@@ -943,6 +943,22 @@ jobs:
 
 The reusable workflow also takes a `registry` input. When it is set, it replaces the catalog `registry` for that run, and an empty value keeps the catalog value.
 
+## Source artifact for package builds
+
+The reusable workflow takes two optional inputs that give every package build one file from the same run:
+
+- `source_artifact`: the name of an artifact in the same workflow run that holds exactly one file. Before the melange build, the packages job downloads it into `.source-artifact` inside the package's source directory. The file is then visible inside the build at `/home/build/.source-artifact/<file>`.
+- `source_artifact_sha256`: the expected sha256 of that file as 64 lowercase hex characters. When it is set, the packages job logs the digest of the file and fails if it does not match or if the artifact does not hold exactly one file. When it is empty, the file is not checked.
+
+The rules:
+
+- Packages only. Image builds do not receive the file. A Docker image built in `build` or `bake` mode uses a Git context and cannot see it.
+- The file is unattested build input. The digest check proves that the file matches the caller's value, and no provenance or signature is recorded for it.
+- The name must not be `apk-cache`, and must not start with `apks-`, `apk-digests-`, `assembled-`, `final-`, `pushed-`, `smoke-passed-`, or `revision-version-`. The packages job fails on such a name.
+- Artifacts expire. A re-run of failed jobs after the artifact has expired cannot download it, so run the whole workflow again, as with `apk-cache`.
+- A package with a `source` checkout receives the file inside that checkout's directory, and the build sees it at the same `/home/build/.source-artifact/<file>` path.
+- A melange pipeline that enables a source subpackage (the `-source` package melange builds from the source directory) includes the file in that subpackage as well.
+
 ## Workflow outputs
 
 The reusable workflow has one output, `published`: a JSON array with one entry

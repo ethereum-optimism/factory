@@ -21,6 +21,9 @@ JOB_FACTORY_ALLOWED).
 Every job that reaches the smoke-test action must check out the caller
 repository.
 
+Only the packages job may reference inputs.source_artifact or
+inputs.source_artifact_sha256.
+
 Every job with a promote-image step must run a smoke-test step before it. The
 smoke-test step keeps its exact if condition, neither step sets
 continue-on-error, and the promote-image step's if condition contains no
@@ -315,6 +318,13 @@ def check_checkout_order(where, job, errors):
         errors.append(f"{where}: caller checkout must precede the factory checkout")
 
 
+def check_source_artifact_scope(where, job_id, job, errors):
+    if job_id == "packages":
+        return
+    if "inputs.source_artifact" in json.dumps(job, sort_keys=True):
+        errors.append(f"{where}: only the packages job may reference inputs.source_artifact")
+
+
 def check_smoke_caller(where, job, names, errors):
     """A job that reaches smoke-test must check out the caller repository."""
     if "smoke-test" not in names:
@@ -435,6 +445,7 @@ def check_job_workflow(root, path, errors):
             continue
         job_nodes.append(job)
         check_checkout_order(where, job, errors)
+        check_source_artifact_scope(where, job_id, job, errors)
         names = reached_actions(root, job, errors)
         check_smoke_caller(where, job, names, errors)
         check_smoke_gates_promote(where, job, errors)

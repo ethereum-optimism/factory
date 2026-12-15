@@ -27,8 +27,35 @@ jobs:
       - name: Lint self-tests
         run: scripts/lint-untrusted-permissions.test.sh
 
+  source-artifact:
+    name: source artifact fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.fixture.outputs.sha256 }}
+    steps:
+      - name: Create fixture
+        id: fixture
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/source-artifact"
+          mkdir -p "$dir"
+          printf 'source artifact fixture\n' > "$dir/source-artifact-fixture.txt"
+          echo "sha256=$(sha256sum "$dir/source-artifact-fixture.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload fixture
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: source-artifact-selftest
+          path: ${{ runner.temp }}/source-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
   build-images:
     name: build-images (untrusted path)
+    needs: source-artifact
     permissions:
       contents: read
       id-token: write
@@ -38,6 +65,8 @@ jobs:
     with:
       config: test/fixtures/images.json
       force_untrusted: true
+      source_artifact: source-artifact-selftest
+      source_artifact_sha256: ${{ needs.source-artifact.outputs.sha256 }}
 
   stage-and-promote:
     name: stage, smoke, and promote (${{ matrix.kind }})
