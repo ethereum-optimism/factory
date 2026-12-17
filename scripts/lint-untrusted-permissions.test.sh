@@ -187,6 +187,10 @@ elif name == "token_file_command_script":
     script = f"{root}/actions/build-image/apko-build.sh"
     content = open(script, encoding="utf-8").read()
     open(script, "w", encoding="utf-8").write(content + 'echo "HTTP_AUTH=$HTTP_AUTH" >> "$GITHUB_ENV"\n')
+elif name == "print_access_token_output":
+    leak = f"{root}/.github/workflows/token-leak.yaml"
+    with open(leak, "w", encoding="utf-8") as handle:
+        handle.write('echo "token=$(gcloud auth print-access-token)" >> "$GITHUB_OUTPUT"\n')
 else:
     raise SystemExit(f"unknown case {name}")
 open(wf, "w", encoding="utf-8").write(text)
@@ -238,5 +242,6 @@ expect_fail smoke_if_changed "smoke-test step if must be exactly"
 expect_fail promote_if_always "promote-image step if must not contain always()"
 expect_fail promote_continue_on_error "promote-image step must not set continue-on-error"
 expect_fail source_artifact_outside_packages "only the packages job may reference inputs.source_artifact"
+expect_fail print_access_token_output "writes print-access-token output to a file command"
 
 echo "lint self-tests passed"
