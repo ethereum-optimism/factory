@@ -8,9 +8,8 @@ and validate them with service-owned integration tests.
 - `actions/plan` — reads a consumer repo's `.github/images.json`, decides which
   images to build, and emits a matrix consumable by the build and
   integration-test workflows.
-- `.github/workflows/docker.yaml` — reusable build workflow with `build`,
-  `bake`, and `ko` modes. Pushes by digest, merges a multi-arch manifest, and
-  attests build provenance.
+- `.github/workflows/build-images.yaml`: reusable unified image build workflow.
+  See [Unified image builds](#unified-image-builds).
 - `.github/workflows/integration-test.yaml` — reusable integration-test
   workflow. Runs one or more service-owned test suites against a built image,
   with optional per-suite kind clusters.
@@ -237,7 +236,7 @@ Consumer repos declare their images in `.github/images.json`:
 }
 ```
 
-Per-image fields are passed through to `docker.yaml` as inputs. Two fields are
+Per-image fields are passed through to the build as inputs. Two fields are
 interpreted by `actions/plan` itself:
 
 - `paths` — PR-diff globs used to decide whether this image is affected by the
@@ -284,7 +283,7 @@ Exit `0` = pass. Any non-zero exit = fail. No other coupling to CI.
 
 ### Calling the integration-test workflow
 
-After building an image with `docker.yaml`, pass the same matrix entry to
+After building an image with `build-images.yaml`, pass the same matrix entry to
 `integration-test.yaml`:
 
 ```yaml
@@ -301,23 +300,8 @@ jobs:
       - id: plan
         uses: ethereum-optimism/factory/actions/plan@main
 
-  build:
-    needs: plan
-    if: needs.plan.outputs.has_builds == 'true'
-    strategy:
-      matrix:
-        include: ${{ fromJson(needs.plan.outputs.matrix_json) }}
-    uses: ethereum-optimism/factory/.github/workflows/docker.yaml@main
-    with:
-      mode: ${{ matrix.mode }}
-      registry: ${{ matrix.registry }}
-      image_name: ${{ matrix.image_name }}
-      gcp_project_id: ${{ matrix.gcp_project_id }}
-      tag: ${{ matrix.tag }}
-      # ...pass through the rest of the matrix fields as needed
-
   integration-test:
-    needs: [plan, build]
+    needs: [plan]
     if: needs.plan.outputs.has_builds == 'true'
     strategy:
       matrix:
