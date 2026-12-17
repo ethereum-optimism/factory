@@ -2,7 +2,7 @@ name: 'Plan'
 description: >
   Plan the Docker images to build for a given workflow run. Combines the
   responsibilities of the legacy detect-changes and parse-tag actions plus the
-  build-config lookup that the reusable docker.yaml workflow needs.
+  build-config lookup that the build workflows need.
 
   On pull_request events it diffs the PR against its base and emits a matrix
   of only the affected images. On any other push event to a non-tag ref it
@@ -25,7 +25,7 @@ inputs:
 outputs:
   matrix_json:
     description: >
-      JSON array of build entries for factory/.github/workflows/docker.yaml
+      JSON array of build entries
       (build/bake/ko/single-image apko modes).
     value: ${{ steps.plan.outputs.matrix_json }}
   groups_matrix_json:
