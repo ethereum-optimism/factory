@@ -32,6 +32,9 @@ status function that would let it run after a failed step.
 Across the checked workflows, every uses: must be pinned to a 40-character
 commit SHA unless it is a local ./ path, and no ":latest" image reference may
 appear in the checked workflows or the actions they reach.
+
+No line under .github/workflows/ or actions/ may contain print-access-token
+together with GITHUB_OUTPUT or GITHUB_ENV.
 """
 
 import argparse
@@ -67,6 +70,9 @@ ASSEMBLE_EXTERNAL = FETCH_EXTERNAL + ("actions/download-artifact@",)
 TOKEN_ACTIONS = {"fetch-apks", "install-chainctl", "assemble-image"}
 TOKEN_ENV_NAMES = ("HTTP_AUTH", "APKO_AUTH_ENABLED")
 FILE_COMMANDS = ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE")
+PRINT_TOKEN = "print-access-token"
+PRINT_TOKEN_SINKS = ("GITHUB_OUTPUT", "GITHUB_ENV")
+PRINT_TOKEN_DIRS = (".github/workflows", "actions")
 SCRIPT_REF = re.compile(r"GITHUB_ACTION_PATH\}/((?:\.\./)*[A-Za-z0-9_./-]+\.sh)")
 JOB_FACTORY_ALLOWED = {
     FETCH_JOB: TOKEN_ACTIONS,
@@ -377,6 +383,19 @@ def token_file_command_lines(text):
     ]
 
 
+def check_print_access_token_writes(root, errors):
+    for directory in PRINT_TOKEN_DIRS:
+        for dirpath, _, filenames in os.walk(os.path.join(root, directory)):
+            for filename in sorted(filenames):
+                path = os.path.join(dirpath, filename)
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    for number, line in enumerate(handle, 1):
+                        if PRINT_TOKEN in line and any(sink in line for sink in PRINT_TOKEN_SINKS):
+                            errors.append(
+                                f"{os.path.relpath(path, root)}:{number}: writes print-access-token output to a file command: {line.strip()}"
+                            )
+
+
 def referenced_scripts(path, text):
     """Shell scripts a composite action invokes through ${GITHUB_ACTION_PATH}, resolved to files."""
     base = os.path.dirname(path)
@@ -558,6 +577,8 @@ def main(argv):
         else:
             check_other_workflow(root, path, errors)
             walk_uses(load_yaml(path), workflow, errors)
+
+    check_print_access_token_writes(root, errors)
 
     if errors:
         for error in errors:
